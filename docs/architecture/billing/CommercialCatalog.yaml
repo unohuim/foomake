@@ -1,0 +1,27 @@
+name: Commercial Catalog
+type: Publisher Data Boundary
+location:
+  - app/Models/CommercialCatalogProduct.php
+  - app/Models/CommercialCatalogPriceDraft.php
+  - app/Http/Controllers/IqCatalogController.php
+  - app/Http/Controllers/IqPriceDraftController.php
+purpose: Maintain public software metadata and separately authorized publisher price drafts without granting billing authority.
+when_to_use:
+  - Resolving advertised product information for tenant IQ and the public commercial API
+  - Editing global product metadata and drafting per-currency volume tiers
+when_not_to_use:
+  - Authorizing plugin access, calculating a payable quote, or activating a price in Stripe
+  - Storing tenant-specific product data
+rules:
+  - Only authorized publisher users can edit metadata or draft prices.
+  - Product slugs remain stable. Draft and retired products are absent from anonymous results.
+  - Directory editions are free and link only to their WordPress.org listings.
+  - Draft price books are append-only and must remain absent from public reads.
+  - A saved update requires a matching catalog revision while the product row is locked.
+  - Volume pricing applies one per-site unit price to all sites. Reject overlapping ranges per currency and interval. Warn when a greater quantity costs less.
+public_interface:
+  - GET /api/commercial/v1/catalog
+  - GET /api/commercial/v1/catalog/{productId}
+  - CommercialCatalogProduct::catalogEntry()
+example_usage: |
+  CommercialCatalogProduct::query()->advertised()->orderBy('id')->cursorPaginate(25);

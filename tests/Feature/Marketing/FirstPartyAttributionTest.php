@@ -175,7 +175,7 @@ it('13. registration links matching visitor attribution to user', function (): v
             'password' => 'password',
             'password_confirmation' => 'password',
         ])
-        ->assertRedirect('/dashboard');
+        ->assertRedirect('/iq');
 
     $user = User::query()->where('email', 'beta@example.test')->firstOrFail();
     $attribution = VisitorAttribution::query()->sole();
@@ -257,7 +257,7 @@ it('15b. login links matching visitor attribution to the authenticated user', fu
             'email' => 'login-attribution@example.test',
             'password' => 'password',
         ])
-        ->assertRedirect('/dashboard');
+        ->assertRedirect('/iq');
 
     $attribution = VisitorAttribution::query()->sole();
 
@@ -282,7 +282,7 @@ it('15c. login without visitor cookie does not error or create attribution linka
     $this->post('/login', [
         'email' => 'direct-login@example.test',
         'password' => 'password',
-    ])->assertRedirect('/dashboard');
+    ])->assertRedirect('/iq');
 
     expect(VisitorAttribution::query()->count())->toBe(0);
 });
@@ -312,7 +312,7 @@ it('15d. login with mismatched visitor id does not create bad linkage', function
             'email' => 'mismatch-login@example.test',
             'password' => 'password',
         ])
-        ->assertRedirect('/dashboard');
+        ->assertRedirect('/iq');
 
     $attribution = VisitorAttribution::query()->sole();
 
@@ -328,7 +328,7 @@ it('16. registration without visitor cookie still follows normal auth flow', fun
         'email' => 'direct@example.test',
         'password' => 'password',
         'password_confirmation' => 'password',
-    ])->assertRedirect('/dashboard');
+    ])->assertRedirect('/iq');
 
     expect(User::query()->where('email', 'direct@example.test')->exists())->toBeTrue();
 });
@@ -354,7 +354,7 @@ it('17. authenticated app navigation does not update attribution row', function 
 
     $this->actingAs($user)
         ->withCookie($this->visitorCookieName, $visitorId)
-        ->get('/dashboard')
+        ->get('/iq')
         ->assertOk();
 
     $attribution = VisitorAttribution::query()->sole();

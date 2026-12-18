@@ -1,0 +1,247 @@
+<script setup>
+import { Head, useForm } from "@inertiajs/vue3";
+import { ref } from "vue";
+
+import AuthShell from "../../layouts/AuthShell.vue";
+
+const props = defineProps({
+    shell: { type: Object, required: true },
+    products: { type: Array, required: true },
+    storeUrl: { type: String, required: true },
+});
+
+const emptyEdition = () => ({
+    slug: "",
+    distribution: "directory",
+    commercial: false,
+    dependencies: "",
+    compatibility: { php: "", wp: "", wc: "", free: "" },
+    directory_url: "",
+});
+
+const product = ref(null);
+const form = useForm({
+    slug: "",
+    name: "",
+    description: "",
+    visibility: "draft",
+    imageLines: "",
+    featureLines: "",
+    editions: [emptyEdition()],
+    password: "",
+});
+const newTier = () => ({
+    currency: "CAD", interval: "month", minimum_sites: 1, maximum_sites: null, unit_amount: null,
+});
+const pricing = useForm({
+    annualDiscount: 27,
+    tiers: [newTier()],
+    password: "",
+});
+
+function savePricing() {
+    pricing.transform(({ annualDiscount, tiers, password }) => ({
+        annual_suggested_discount_bps: Math.round(Number(annualDiscount) * 100),
+        tiers,
+        expected_revision: product.value.revision,
+        password,
+    })).post(product.value.priceDraftUrl, {
+        preserveScroll: true,
+        onSuccess: (page) => edit(page.props.products.find((record) => record.id === product.value?.id) ?? null),
+        onFinish: () => pricing.reset("password"),
+    });
+}
+
+const total = (amount, currency) => new Intl.NumberFormat(undefined, {
+    style: "currency",
+    currency,
+    currencyDisplay: "code",
+}).format(amount / 100);
+
+const lines = (value) => value.split("\n").map((entry) => entry.trim()).filter(Boolean);
+
+function edit(record = null) {
+    product.value = record;
+    form.clearErrors();
+    form.reset();
+    pricing.reset();
+    pricing.clearErrors();
+    if (record?.priceDraft) {
+        pricing.annualDiscount = record.priceDraft.annual_suggested_discount_bps / 100;
+        pricing.tiers = record.priceDraft.tiers.map((tier) => ({ ...tier }));
+    }
+    if (record) {
+        form.slug = record.slug;
+        form.name = record.name;
+        form.description = record.description;
+        form.visibility = record.visibility;
+        form.imageLines = record.images.join("\n");
+        form.featureLines = record.features.join("\n");
+        form.editions = record.editions.map((edition) => ({
+            ...emptyEdition(),
+            slug: edition.slug,
+            distribution: edition.distribution,
+            commercial: edition.commercial,
+            dependencies: edition.dependency_slugs.join("\n"),
+            compatibility: { ...emptyEdition().compatibility, ...edition.compatibility },
+            directory_url: edition.directory_url ?? "",
+        }));
+    }
+}
+
+function save() {
+    form.transform(({ imageLines, featureLines, editions, ...fields }) => ({
+        ...fields,
+        images: lines(imageLines),
+        features: lines(featureLines),
+        editions: editions.map(({ dependencies, directory_url, compatibility, ...edition }) => ({
+            ...edition,
+            commercial: edition.distribution === "private" && edition.commercial,
+            dependency_slugs: lines(dependencies),
+            compatibility: Object.fromEntries(Object.entries(compatibility).filter(([, version]) => version)),
+            ...(edition.distribution === "directory" && directory_url ? { directory_url } : {}),
+        })),
+        ...(product.value ? { expected_revision: product.value.revision } : {}),
+    })).submit(product.value ? "put" : "post", product.value?.editUrl ?? props.storeUrl, {
+        preserveScroll: true,
+        onSuccess: (page) => edit(page.props.products.find((record) => record.slug === form.slug) ?? null),
+        onFinish: () => form.reset("password"),
+    });
+}
+</script>
+
+<template>
+    <Head title="IQ Commercial catalog" />
+    <AuthShell :shell="shell" title="IQ Commercial catalog">
+        <div class="h-full overflow-y-auto bg-slate-50 px-4 py-5 lg:px-8">
+            <div class="mx-auto grid max-w-7xl gap-4 md:grid-cols-[minmax(15rem,1fr)_minmax(0,2fr)]">
+                <section class="self-start rounded-xl border border-slate-200 bg-white p-4">
+                    <div class="flex items-center justify-between gap-3">
+                        <h2 class="font-semibold">Products</h2>
+                        <button type="button" class="text-sm font-semibold text-blue-700 underline" @click="edit()">New product</button>
+                    </div>
+                    <p v-if="products.length === 0" class="mt-3 text-sm text-slate-600">No catalog records yet.</p>
+                    <ul v-else class="mt-3 divide-y divide-slate-100">
+                        <li v-for="record in products" :key="record.id">
+                            <button type="button" :aria-pressed="product?.id === record.id" class="flex w-full justify-between gap-2 rounded px-2 py-2 text-left text-sm hover:bg-blue-50" @click="edit(record)">
+                                <span class="font-semibold">{{ record.name }}</span>
+                                <span class="text-slate-600">{{ record.visibility.replace('_', ' ') }}</span>
+                            </button>
+                        </li>
+                    </ul>
+                </section>
+
+                <div class="space-y-4">
+                <form class="space-y-4 rounded-xl border border-slate-200 bg-white p-4" @submit.prevent="save">
+                    <h2 class="font-semibold">{{ product ? "Edit product" : "New product" }}</h2>
+                    <ul v-if="form.hasErrors" role="alert" class="space-y-1 rounded-lg bg-red-50 p-3 text-sm text-red-800">
+                        <li v-for="(message, field) in form.errors" :key="field">{{ message }}</li>
+                    </ul>
+                    <label class="block text-sm font-semibold">Name
+                        <input v-model="form.name" required maxlength="255" class="mt-1 block w-full rounded-lg border-slate-300">
+                    </label>
+                    <label class="block text-sm font-semibold">Slug
+                        <input v-model="form.slug" required maxlength="128" :readonly="Boolean(product)" class="mt-1 block w-full rounded-lg border-slate-300">
+                    </label>
+                    <label class="block text-sm font-semibold">Description
+                        <textarea v-model="form.description" required maxlength="4000" class="mt-1 block w-full rounded-lg border-slate-300" />
+                    </label>
+                    <label class="block text-sm font-semibold">Visibility
+                        <select v-model="form.visibility" class="mt-1 block w-full rounded-lg border-slate-300">
+                            <option value="draft">Draft</option>
+                            <option value="coming_soon">Coming Soon</option>
+                            <option value="published">Published</option>
+                            <option value="retired">Retired</option>
+                        </select>
+                    </label>
+                    <label class="block text-sm font-semibold">Features, one per line
+                        <textarea v-model="form.featureLines" class="mt-1 block w-full rounded-lg border-slate-300" />
+                    </label>
+                    <label class="block text-sm font-semibold">HTTPS image URLs, one per line
+                        <textarea v-model="form.imageLines" class="mt-1 block w-full rounded-lg border-slate-300" />
+                    </label>
+
+                    <fieldset v-for="(edition, index) in form.editions" :key="index" class="space-y-3 rounded-lg border border-slate-200 p-3">
+                        <legend class="px-1 text-sm font-semibold">Edition {{ index + 1 }}</legend>
+                        <button v-if="form.editions.length > 1" type="button" class="text-sm text-red-700 underline" @click="form.editions.splice(index, 1)">Remove edition</button>
+                        <label class="block text-sm">Plugin slug
+                            <input v-model="edition.slug" required class="mt-1 block w-full rounded-lg border-slate-300">
+                        </label>
+                        <label class="block text-sm">Distribution
+                            <select v-model="edition.distribution" class="mt-1 block w-full rounded-lg border-slate-300">
+                                <option value="directory">WordPress.org</option>
+                                <option value="private">Private</option>
+                            </select>
+                        </label>
+                        <label v-if="edition.distribution === 'private'" class="flex items-center gap-2 text-sm">
+                            <input v-model="edition.commercial" type="checkbox"> Premium edition
+                        </label>
+                        <label v-else class="block text-sm">WordPress.org listing URL
+                            <input v-model="edition.directory_url" type="url" class="mt-1 block w-full rounded-lg border-slate-300">
+                        </label>
+                        <label class="block text-sm">Dependency slugs, one per line
+                            <textarea v-model="edition.dependencies" class="mt-1 block w-full rounded-lg border-slate-300" />
+                        </label>
+                        <div class="grid gap-2 sm:grid-cols-2">
+                            <label v-for="[field, label] in [['php', 'PHP'], ['wp', 'WordPress'], ['wc', 'WooCommerce'], ['free', 'Free edition']]" :key="field" class="block text-sm">
+                                {{ label }} minimum
+                                <input v-model="edition.compatibility[field]" :required="field !== 'free'" maxlength="32" class="mt-1 block w-full rounded-lg border-slate-300">
+                            </label>
+                        </div>
+                    </fieldset>
+
+                    <button v-if="form.editions.length < 10" type="button" class="text-sm font-semibold text-blue-700 underline" @click="form.editions.push(emptyEdition())">Add edition</button>
+
+                    <label class="block text-sm font-semibold">Confirm your password
+                        <input v-model="form.password" type="password" autocomplete="current-password" required class="mt-1 block w-full rounded-lg border-slate-300">
+                    </label>
+                    <button type="submit" :disabled="form.processing" class="rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">Save product</button>
+                </form>
+
+                <form v-if="product" class="space-y-4 rounded-xl border border-slate-200 bg-white p-4" @submit.prevent="savePricing">
+                    <h2 class="font-semibold">Price draft</h2>
+                    <p class="text-sm text-slate-600">Draft prices are private and do not change customer subscriptions.</p>
+                    <ul v-if="pricing.hasErrors" role="alert" class="rounded-lg bg-red-50 p-3 text-sm text-red-800">
+                        <li v-for="(message, field) in pricing.errors" :key="field">{{ message }}</li>
+                    </ul>
+                    <ul v-if="product.priceDraft?.warnings.length" class="space-y-1 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+                        <li v-for="warning in product.priceDraft.warnings" :key="`${warning.currency}-${warning.interval}-${warning.next_sites}`">
+                            {{ warning.currency }} per {{ warning.interval }} drops from {{ total(warning.previous_total, warning.currency) }}
+                            at {{ warning.previous_sites }} sites to {{ total(warning.next_total, warning.currency) }} at {{ warning.next_sites }} sites.
+                        </li>
+                    </ul>
+                    <label class="block text-sm">Suggested annual discount (%)
+                        <input v-model.number="pricing.annualDiscount" type="number" min="0" max="100" step="0.01" required class="mt-1 block rounded-lg border-slate-300">
+                    </label>
+                    <fieldset v-for="(tier, index) in pricing.tiers" :key="index" class="grid gap-3 rounded-lg border border-slate-200 p-3 sm:grid-cols-2">
+                        <legend class="px-1 text-sm font-semibold">Price range {{ index + 1 }}</legend>
+                        <label class="block text-sm">Currency
+                            <select v-model="tier.currency" class="mt-1 block w-full rounded-lg border-slate-300"><option>CAD</option><option>USD</option></select>
+                        </label>
+                        <label class="block text-sm">Interval
+                            <select v-model="tier.interval" class="mt-1 block w-full rounded-lg border-slate-300">
+                                <option value="month">Monthly</option><option value="year">Annual</option>
+                            </select>
+                        </label>
+                        <label class="block text-sm">Minimum websites
+                            <input v-model.number="tier.minimum_sites" type="number" min="1" max="1000000" required class="mt-1 block w-full rounded-lg border-slate-300">
+                        </label>
+                        <label class="block text-sm">Maximum websites (optional)
+                            <input :value="tier.maximum_sites" type="number" min="1" max="1000000" class="mt-1 block w-full rounded-lg border-slate-300" @input="tier.maximum_sites = $event.target.value === '' ? null : Number($event.target.value)">
+                        </label>
+                        <label class="block text-sm">Price per website for the full interval (cents)
+                            <input v-model.number="tier.unit_amount" type="number" min="1" max="2000000000" required class="mt-1 block w-full rounded-lg border-slate-300">
+                        </label>
+                        <button v-if="pricing.tiers.length > 1" type="button" class="self-end justify-self-start text-sm text-red-700 underline" @click="pricing.tiers.splice(index, 1)">Remove price range</button>
+                    </fieldset>
+                    <button v-if="pricing.tiers.length < 100" type="button" class="text-sm font-semibold text-blue-700 underline" @click="pricing.tiers.push(newTier())">Add price range</button>
+                    <label class="block text-sm">Confirm your password
+                        <input v-model="pricing.password" type="password" autocomplete="current-password" required class="mt-1 block w-full rounded-lg border-slate-300">
+                    </label>
+                    <button type="submit" :disabled="pricing.processing" class="rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">Save unpublished draft</button>
+                </form>
+                </div>
+            </div>
+        </div>
+    </AuthShell>
+</template>

@@ -43,6 +43,16 @@ const shellPayload = computed(() => ({
                 </div>
             </header>
 
+            <div v-if="shell.verificationNotice" class="flex flex-wrap items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-950">
+                <span>{{ shell.verificationNotice.message }}</span>
+                <a :href="shell.verificationNotice.url" class="font-semibold underline">Verify email</a>
+                <form :action="shell.verificationNotice.dismissUrl" method="POST" class="ml-auto">
+                    <input type="hidden" name="_method" value="DELETE">
+                    <input type="hidden" name="_token" :value="shell.verificationNotice.csrfToken">
+                    <button type="submit" class="font-semibold underline">Dismiss</button>
+                </form>
+            </div>
+
             <main class="min-h-0 flex-1 overflow-hidden pb-20 md:pb-0">
                 <slot />
             </main>

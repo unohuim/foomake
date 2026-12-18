@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Auth;
 use App\Http\Controllers\Controller;
 use App\Models\TenantUserInvitation;
 use App\Models\User;
+use App\Support\Billing\TenantBillingEntitlement;
 use Illuminate\Auth\Events\Registered;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -111,7 +112,10 @@ class InvitedRegisteredUserController extends Controller
 
         Auth::login($user);
 
-        return redirect(route('dashboard', absolute: false));
+        $tenant = $user->tenant;
+        $landing = $tenant && app(TenantBillingEntitlement::class)->hasAccess($tenant) ? 'dashboard' : 'iq.index';
+
+        return redirect(route($landing, absolute: false));
     }
 
     /**

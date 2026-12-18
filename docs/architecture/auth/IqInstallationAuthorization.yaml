@@ -1,0 +1,32 @@
+name: IQ Installation Authorization
+type: First-party installation trust boundary
+location:
+  - app/Http/Controllers/Auth/IqInstallationEnrollmentController.php
+  - app/Support/Billing/IqDeclaredSite.php
+  - docs/licensing/iq-enrollment.openapi.yaml
+purpose: Bind an authorized tenant's declared website to installation-specific credentials and preserve paid assignments during credential replacement.
+when_to_use:
+  - Establishing, recovering or renewing IQ installation access
+  - Checking installation context or revoking its credential chain
+when_not_to_use:
+  - Proving ownership of a declared domain
+  - Granting product seats or publishing a private release
+  - Importing data through the legacy WordPress Connector
+rules:
+  - Current passwordless human authorization binds tenant membership, the declared site and proposed installation UUID.
+  - Detached Ed25519 proofs bind the purpose, nonce, exact site, installation, key, environment and any network child. Declared URLs are labels and are never contacted.
+  - The exchange proof expires after five minutes within the enrollment deadline. It is single-use with an exact retry allowed only while the same credential generation remains live.
+  - Access lasts fifteen minutes. Signed refresh rotates the credential chain with a ninety-day inactivity lifetime. Confirmed replay from the current connection revokes the chain.
+  - Explicit reconnect targets the tenant's existing canonical website and checks the connection revision under lock. The same assignment survives replacement of the installation key and UUID. Older online credentials and replay records cannot take over the replacement.
+  - A different declared domain uses the approved seat reallocation workflow. Offline receipts retain their signed expiry and data and obligations survive activation changes.
+  - Remote revocation requires action-bound human proof and actor audit. Disconnect, recovery and revocation leave billing and existing seat usage intact.
+public_interface:
+  - startAutomaticIqEnrollment
+  - pollAutomaticIqEnrollmentProof
+  - redeemAutomaticIqEnrollmentProof
+  - rotateIqInstallationCredential
+  - revokeInstallationCredential
+example_usage: |
+  A merchant recovers a site after losing its original key.
+  The passwordless tenant administrator starts a reconnect and IQ signs with the locally generated key.
+  Laravel replaces credentials atomically while retaining the existing paid site assignment.

@@ -38,6 +38,18 @@ return [
             'report' => false,
         ],
 
+        'commercial-private' => [
+            'driver' => 'local',
+            'root' => env('FM_COMMERCIAL_PRIVATE_ROOT')
+                ?? (in_array(env('APP_ENV', 'production'), ['local', 'testing'], true)
+                    ? storage_path('app/private') : null),
+            'visibility' => 'private',
+            'serve' => false,
+            'throw' => false,
+            'report' => false,
+            'links' => 'disallow',
+        ],
+
         'public' => [
             'driver' => 'local',
             'root' => storage_path('app/public'),

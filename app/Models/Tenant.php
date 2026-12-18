@@ -19,6 +19,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property string|null $billing_provider
  * @property string|null $billing_provider_customer_id
  * @property string|null $billing_provider_subscription_id
+ * @property int|null $stripe_subscription_event_at
  * @property string|null $billing_subscription_status
  * @property \Illuminate\Support\Carbon|null $billing_subscription_ends_at
  */
@@ -63,10 +64,6 @@ class Tenant extends Model
      */
     protected static function booted(): void
     {
-        static::creating(function (Tenant $tenant): void {
-            $tenant->trial_ends_at ??= now()->addDays(7);
-        });
-
         static::created(function (Tenant $tenant): void {
             app(EnsureWorkflowDomainsSeededAction::class)->execute();
             app(SeedDefaultWorkflowStagesForTenantAction::class)->execute($tenant);

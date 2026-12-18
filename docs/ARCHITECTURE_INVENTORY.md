@@ -133,6 +133,14 @@ class StockMove extends Model
 
 ## Authentication
 
+### IQ Human Authorization
+
+Passwordless IQ bootstrap, account-level delivery limits, installation-bound exchange and short-lived human sessions. Installation enrollment and sensitive commercial authorization are separate checks. [Canonical rules](architecture/auth/IqHumanAuthorization.yaml)
+
+### IQ Installation Authorization
+
+Merchant-declared websites, installation-key proof, passwordless same-assignment recovery, rotating credentials and audited tenant-scoped revocation. Site identity does not confer product or billing authority. [Canonical rules](architecture/auth/IqInstallationAuthorization.yaml)
+
 ### Email Verification Grace Period
 
 **Name:** Email Verification Grace Period
@@ -180,7 +188,7 @@ if (app(EmailVerificationGracePeriod::class)->isActive($user)) {
 - `app/Models/Tenant.php`
 
 **Purpose:**
-Gate authenticated application access by tenant platform billing state independently from user roles and domain permissions.
+Gate MRP access by tenant platform billing state independently from user roles and domain permissions. Registration does not start the optional trial. Tenant IQ remains independent of MRP access. Multi-product client handover moves all paid allocations in one transaction under the accepted invitation policy.
 
 **When to Use:**
 Checking whether a tenant may access protected application routes, rendering tenant billing status, or applying provider-confirmed subscription state.
@@ -202,6 +210,13 @@ if (! app(TenantBillingEntitlement::class)->hasAccess($tenant)) {
     return redirect()->route('admin.index', ['tab' => 'billing']);
 }
 ```
+
+
+### Commercial Catalog
+
+**Location:** `docs/architecture/billing/CommercialCatalog.yaml`
+
+Publisher metadata and draft price history are global. Public catalog reads expose advertised product metadata only. Draft price versions do not provide purchasing or billing authority.
 
 ## Inventory
 

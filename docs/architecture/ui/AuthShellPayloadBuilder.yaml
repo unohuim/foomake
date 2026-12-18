@@ -13,6 +13,8 @@ when_not_to_use:
   - Unmigrated Blade routes
   - Authorization enforcement for backend actions
 rules:
+  - IQ is a top-level tenant product workspace independent of MRP billing access. Keep billing under Admin and render MRP navigation only for MRP-entitled tenants.
+  - IQ Commercial is a separate server-authorized publisher navigation entry for Super Admin.
   - Authenticated Inertia controllers must use AuthShellPayloadBuilder for the shell prop.
   - Authenticated Inertia controllers must not duplicate AuthShell navigation or account-menu payload methods.
   - AuthShellPayloadBuilder owns shell user identity, top-level URLs, navigation groups, nested navigation children, disabled navigation reasons, and account menu items.

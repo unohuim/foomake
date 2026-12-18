@@ -65,6 +65,8 @@ class AuthServiceProvider extends ServiceProvider
             return null;
         });
 
+        Gate::define('commercial-publisher-manage', static fn (User $user): bool => false);
+
         foreach ($permissions as $permission) {
             Gate::define($permission, function (User $user) use ($permission): bool {
                 return $user->roles()

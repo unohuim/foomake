@@ -39,6 +39,24 @@ return [
         'secret' => env('STRIPE_SECRET'),
         'webhook_secret' => env('STRIPE_WEBHOOK_SECRET'),
         'subscription_price_id' => env('STRIPE_SUBSCRIPTION_PRICE_ID'),
+        'commercial_test_prices' => env('STRIPE_COMMERCIAL_TEST_PRICES'),
+        'commercial_test_portal' => env('STRIPE_COMMERCIAL_TEST_PORTAL'),
+    ],
+
+    'iq' => [
+        'sandbox_receipt_seed' => env('IQ_SANDBOX_RECEIPT_SEED'),
+        'sandbox_release_seed' => env('IQ_SANDBOX_RELEASE_SIGNING_SEED'),
+        'sandbox_archive' => env('IQ_SANDBOX_ARCHIVE'),
+        'allow_release_publication' => env('IQ_ALLOW_SANDBOX_RELEASE_PUBLICATION', false),
+        'sandbox_rollback_evidence' => env('IQ_SANDBOX_ROLLBACK_EVIDENCE'),
+        'sandbox_support_retention' => env('IQ_SANDBOX_SUPPORT_RETENTION_SECONDS'),
+        'sandbox_support_scan' => env('IQ_SANDBOX_SUPPORT_SCAN', false),
+        'candidate_ingest_digest' => env('IQ_CANDIDATE_INGEST_SHA256'),
+        'candidate_repository' => env('IQ_CANDIDATE_REPOSITORY'),
+        'publisher_roots' => [
+            'entitlement' => env('IQ_ENTITLEMENT_ROOT_PUBLIC_KEY'),
+            'release' => env('IQ_RELEASE_ROOT_PUBLIC_KEY'),
+        ],
     ],
 
     'google_search_console' => [

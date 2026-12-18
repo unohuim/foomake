@@ -35,9 +35,11 @@ class EnsureTenantBillingAccess
         $user = $request->user();
         $tenant = $user?->tenant;
 
-        if ($tenant === null || $this->routeIsExempt($request)) {
+        if ($this->routeIsExempt($request)) {
             return $next($request);
         }
+
+        abort_unless($tenant !== null, 403);
 
         if (app(TenantBillingEntitlement::class)->hasAccess($tenant)) {
             return $next($request);

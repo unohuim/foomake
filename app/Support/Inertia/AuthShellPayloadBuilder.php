@@ -2,8 +2,11 @@
 
 namespace App\Support\Inertia;
 
+use App\Http\Controllers\Auth\EmailVerificationGraceBannerController;
 use App\Models\User;
 use App\Navigation\NavigationEligibility;
+use App\Support\Auth\EmailVerificationGracePeriod;
+use App\Support\Billing\TenantBillingEntitlement;
 use Illuminate\Http\Request;
 
 /**
@@ -12,7 +15,9 @@ use Illuminate\Http\Request;
 class AuthShellPayloadBuilder
 {
     public function __construct(
-        private readonly NavigationEligibility $navigationEligibility
+        private readonly NavigationEligibility $navigationEligibility,
+        private readonly TenantBillingEntitlement $billingEntitlement,
+        private readonly EmailVerificationGracePeriod $verificationGrace
     ) {
     }
 
@@ -25,6 +30,8 @@ class AuthShellPayloadBuilder
     {
         $user = $request->user();
 
+        $hasMrp = $user->tenant && $this->billingEntitlement->hasAccess($user->tenant);
+
         return [
             'logo' => [
                 'src' => null,
@@ -34,17 +41,41 @@ class AuthShellPayloadBuilder
                 'name' => $user->name,
                 'email' => $user->email,
             ],
+            'verificationNotice' => $this->verificationNotice($request, $user),
             'navigation' => [
-                'dashboardUrl' => route('dashboard', absolute: false),
+                'dashboardUrl' => route($hasMrp ? 'dashboard' : 'iq.index', absolute: false),
                 'profileUrl' => route('profile.edit', absolute: false),
                 'logoutUrl' => route('logout', absolute: false),
                 'groups' => $this->navigationGroups(
                     $request,
                     $user,
-                    $this->navigationEligibility->forUser($user)
+                    $hasMrp ? $this->navigationEligibility->forUser($user) : [],
+                    $hasMrp
                 ),
                 'accountItems' => $this->accountNavigationItems($request, $user),
             ],
+        ];
+    }
+
+    /**
+     * Provide the existing soft verification reminder to the Inertia shell.
+     *
+     * @return array<string, string>|null
+     */
+    private function verificationNotice(Request $request, User $user): ?array
+    {
+        if (! $this->verificationGrace->isActive($user)
+            || $request->session()->get(EmailVerificationGraceBannerController::DISMISSED_SESSION_KEY)) {
+            return null;
+        }
+
+        return [
+            'message' => __('Your email is not verified. Verify it before :time to keep app access.', [
+                'time' => $this->verificationGrace->endsAt($user)->format('M j, Y g:i A'),
+            ]),
+            'url' => route('verification.notice', absolute: false),
+            'dismissUrl' => route('verification.grace-banner.destroy', absolute: false),
+            'csrfToken' => $request->session()->token(),
         ];
     }
 
@@ -54,9 +85,9 @@ class AuthShellPayloadBuilder
      * @param array<string, bool> $navigationEligibility
      * @return array<int, array<string, mixed>>
      */
-    private function navigationGroups(Request $request, User $user, array $navigationEligibility): array
+    private function navigationGroups(Request $request, User $user, array $navigationEligibility, bool $hasMrp): array
     {
-        $groups = [
+        $groups = $hasMrp ? [
             [
                 'key' => 'dashboard',
                 'label' => 'Dashboard',
@@ -70,7 +101,11 @@ class AuthShellPayloadBuilder
                     ],
                 ],
             ],
-        ];
+        ] : [];
+
+        if (! $hasMrp) {
+            return $this->withIqNavigation($groups, $request, $user);
+        }
 
         $salesItems = array_values(array_filter([
             $user->can('sales-customers-manage') ? [
@@ -204,6 +239,67 @@ class AuthShellPayloadBuilder
                     || $request->routeIs('manufacturing.uoms.*')
                     || $request->routeIs('manufacturing.uom-conversions.*'),
                 'items' => $stockItems,
+            ];
+        }
+
+        return $this->withIqNavigation($groups, $request, $user);
+    }
+
+    /**
+     * Append tenant and publisher navigation according to separate authority.
+     *
+     * @param array<int, array<string, mixed>> $groups
+     * @return array<int, array<string, mixed>>
+     */
+    private function withIqNavigation(array $groups, Request $request, User $user): array
+    {
+        if ($user->tenant_id) {
+            $section = $request->route('section', 'products') ?? 'products';
+            $items = [];
+            foreach ([
+                'products' => 'My Products',
+                'websites' => 'Websites',
+                'licenses' => 'Licenses',
+                'discover' => 'Discover',
+                'support' => 'Support',
+            ] as $key => $label) {
+                $items[] = [
+                    'key' => $key,
+                    'label' => $label,
+                    'url' => route('iq.index', $key === 'products' ? [] : ['section' => $key], absolute: false),
+                    'active' => $request->routeIs('iq.index') && $section === $key,
+                    'enabled' => true,
+                ];
+            }
+
+            $groups[] = [
+                'key' => 'iq',
+                'label' => 'IQ',
+                'active' => $request->routeIs('iq.index'),
+                'items' => $items,
+            ];
+        }
+
+        if ($user->hasVerifiedEmail() && $user->can('commercial-publisher-manage')) {
+            $active = $request->routeIs('admin.iq-commercial.*');
+            $groups[] = [
+                'key' => 'iq-commercial',
+                'label' => 'IQ Commercial',
+                'active' => $active,
+                'items' => [
+                    [
+                        'label' => 'Overview',
+                        'url' => route('admin.iq-commercial.index', absolute: false),
+                        'active' => $request->routeIs('admin.iq-commercial.index'),
+                        'enabled' => true,
+                    ],
+                    [
+                        'label' => 'Product Catalog',
+                        'url' => route('admin.iq-commercial.catalog', absolute: false),
+                        'active' => $request->routeIs('admin.iq-commercial.catalog*'),
+                        'enabled' => true,
+                    ],
+                ],
             ];
         }
 

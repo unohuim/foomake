@@ -1,16 +1,206 @@
 <?php
 
 use App\Models\Tenant;
+use App\Models\User;
+use App\Notifications\IqDowngradeReminder;
+use App\Notifications\IqHandoverNotice;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Notification;
+use App\Http\Controllers\Auth\IqHumanAuthorizationController;
+use App\Http\Controllers\IqSupportUploadController;
 use App\Models\GoogleSearchConsoleConnection;
+use App\Support\Billing\CommercialStripeBilling;
 use App\Support\Billing\StripeBillingService;
 use App\Services\GoogleSearchConsoleReportService;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Schedule;
 
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
+
+Artisan::command('iq:prune-human-authorization', function (): void {
+    $now = now()->timestamp;
+    DB::table('iq_human_sessions')->where('expires_at', '<=', $now)->delete();
+    DB::table('iq_sandbox_archive_grants')->where('expires_at', '<=', $now)->delete();
+    DB::table('iq_private_update_grants')->where('expires_at', '<=', $now)->delete();
+    DB::table('iq_installation_enrollments')->where('deadline', '<=', $now)->delete();
+    DB::table('iq_auth_challenges')->where('issued_at', '<=', $now - IqHumanAuthorizationController::DELIVERY_WINDOW)->delete();
+    DB::table('iq_auth_accounts')->whereNotExists(function ($query): void {
+        $query->from('iq_auth_challenges')->whereColumn('account_digest', 'iq_auth_accounts.digest');
+    })->delete();
+})->purpose('Remove expired IQ human bootstrap records.');
+
+Schedule::command('iq:prune-human-authorization')->hourly()->withoutOverlapping();
+
+if (app()->environment(['local', 'testing'])) {
+    Schedule::call(IqSupportUploadController::scanQuarantine(...))
+        ->name('Scan quarantined IQ test uploads')->everyMinute()->withoutOverlapping();
+    Schedule::call(IqSupportUploadController::purgeExpired(...))
+        ->name('Prune quarantined IQ test uploads')->everyFiveMinutes()->withoutOverlapping();
+}
+
+Artisan::command('billing:reconcile-commercial-grace {agreementId?}', function (
+    CommercialStripeBilling $billing,
+    ?string $agreementId = null
+): int {
+    if (! app()->environment(['local', 'testing']) || ! filled(config('services.stripe.commercial_test_prices'))) {
+        return 0;
+    }
+    $now = now()->timestamp;
+    $agreements = DB::table('commercial_billing_agreements')->whereNull('renewal_cutoff_canceled_at')
+        ->where('cancel_at_period_end', false)->whereNotNull('renewal_failure_invoice_id')->where('paid_through', '<=', $now)
+        ->where(fn ($query) => $query->where('renewal_failure_first_at', '<=', $now - 7 * 86400)
+            ->orWhere('renewal_failure_period_end', '<=', $now))
+        ->when($agreementId !== null, fn ($query) => $query->where('id', $agreementId))->select('id');
+    $canceled = $recovered = $pending = $deferred = $errors = 0;
+    foreach ($agreements->lazyById() as $agreement) {
+        try {
+            $result = $billing->reconcileGraceCutoff($agreement->id);
+            $canceled += (int) ($result === 'canceled');
+            $recovered += (int) ($result === 'recovered');
+            $pending += (int) ($result === 'pending');
+            $deferred += (int) ($result === 'deferred');
+        } catch (\Illuminate\Http\Client\ConnectionException | RuntimeException) {
+            $errors++;
+        }
+    }
+    $this->info(sprintf(
+        'Sandbox cutoff reconciliation. Canceled %d, recovered %d, pending %d, deferred %d, errors %d.',
+        $canceled,
+        $recovered,
+        $pending,
+        $deferred,
+        $errors
+    ));
+
+    return (int) ($errors > 0);
+})->purpose('Reconcile conclusively unpaid commercial Stripe test renewals.');
+
+if (app()->environment(['local', 'testing'])) {
+    Schedule::command('billing:reconcile-commercial-grace')->everyFiveMinutes()->withoutOverlapping();
+}
+
+Artisan::command('billing:reimburse-commercial-cutoff {invoiceId?}', function (
+    CommercialStripeBilling $billing,
+    ?string $invoiceId = null
+): int {
+    if (! app()->environment(['local', 'testing']) || ! filled(config('services.stripe.commercial_test_prices'))) {
+        return 0;
+    }
+    $payments = DB::table('commercial_cutoff_payment_exceptions')->whereIn('disposition', ['unresolved', 'pending'])
+        ->when($invoiceId !== null, fn ($query) => $query->where('invoice_id', $invoiceId))->select('invoice_id');
+    $counts = ['refunded' => 0, 'pending' => 0, 'review' => 0, 'deferred' => 0, 'ineligible' => 0, 'errors' => 0];
+    foreach ($payments->lazyById(column: 'invoice_id') as $payment) {
+        try {
+            $counts[$billing->reimburseCutoffPayment($payment->invoice_id)]++;
+        } catch (\Illuminate\Http\Client\ConnectionException | RuntimeException) {
+            $counts['errors']++;
+        }
+    }
+    $this->info(sprintf(
+        'Sandbox cutoff reimbursements. Refunded %d, pending %d, review %d, deferred %d, skipped %d, errors %d.',
+        ...array_values($counts)
+    ));
+
+    return (int) ($counts['errors'] > 0);
+})->purpose('Reconcile reimbursements of commercial Stripe test payments collected after cancellation.');
+
+if (app()->environment(['local', 'testing'])) {
+    Schedule::command('billing:reimburse-commercial-cutoff')->everyFiveMinutes()->withoutOverlapping();
+}
+
+Artisan::command('billing:reconcile-commercial-changes', function (CommercialStripeBilling $billing): int {
+    if (! app()->environment(['local', 'testing']) || ! filled(config('services.stripe.commercial_test_prices'))) {
+        return 0;
+    }
+    $changes = DB::table('iq_billing_changes')->where(function ($query): void {
+        $query->where(fn ($pending) => $pending->whereIn('state', ['processing', 'action_required'])
+            ->where(fn ($ready) => $ready->whereNotNull('stripe_invoice_id')->orWhereNotNull('stripe_credit_note_attempted_at')
+                ->orWhere('expires_at', '>', now()->timestamp)))
+            ->orWhere(fn ($scheduled) => $scheduled->where('state', 'scheduled')->where('effective_at', '<=', now()->timestamp));
+    })
+        ->select('id');
+    $failures = 0;
+    foreach ($changes->lazyById() as $change) {
+        try {
+            $billing->advanceBillingChange($change->id);
+        } catch (\Illuminate\Http\Client\ConnectionException | RuntimeException) {
+            $failures++;
+        }
+    }
+    $this->info(sprintf('Sandbox commercial change reconciliation. Errors %d.', $failures));
+
+    return (int) ($failures > 0);
+})->purpose('Reconcile approved commercial subscription changes with Stripe test mode.');
+
+if (app()->environment(['local', 'testing'])) {
+    Schedule::command('billing:reconcile-commercial-changes')->everyMinute()->withoutOverlapping();
+}
+
+Artisan::command('billing:remind-commercial-downgrades', function (): int {
+    if (! app()->environment(['local', 'testing'])) {
+        return 0;
+    }
+    $now = now()->timestamp;
+    $rows = DB::table('iq_billing_changes')->where('state', 'scheduled')->where('effective_at', '>', $now)
+        ->where('effective_at', '<=', $now + 7 * 86400)->where('downgrade_reminder_stage', '<', 2)->select('id');
+    foreach ($rows->lazyById() as $candidate) {
+        DB::transaction(function () use ($candidate, $now): void {
+            $query = DB::table('iq_billing_changes')->where('id', $candidate->id)->where('state', 'scheduled');
+            $change = $query->lockForUpdate()->first();
+            if (! $change || (int) $change->effective_at <= $now) {
+                return;
+            }
+            $stage = (int) $change->effective_at <= $now + 86400 ? 2 : 1;
+            if ((int) $change->downgrade_reminder_stage >= $stage) {
+                return;
+            }
+            $recipient = User::find($change->user_id);
+            $reminder = new IqDowngradeReminder($change->id);
+            if (! $recipient || ! $reminder->shouldSend($recipient, 'mail')) {
+                return;
+            }
+            $query->update(['downgrade_reminder_stage' => $stage]);
+            $recipient->notify($reminder);
+        }, 3);
+    }
+
+    return 0;
+})->purpose('Queue advance notices for scheduled commercial production seat reductions.');
+
+if (app()->environment(['local', 'testing'])) {
+    Schedule::command('billing:remind-commercial-downgrades')->hourly()->withoutOverlapping();
+}
+
+Artisan::command('iq:notify-expired-handovers', function (): int {
+    if (! app()->environment(['local', 'testing'])) {
+        return 0;
+    }
+    $now = now()->timestamp;
+    $pending = DB::table('iq_client_handovers')->whereNull('paid_at')->whereNull('expiration_queued_at')
+        ->where('expires_at', '<=', $now)->select('id');
+    foreach ($pending->lazyById() as $candidate) {
+        DB::transaction(function () use ($candidate, $now): void {
+            $query = DB::table('iq_client_handovers')->where('id', $candidate->id)->whereNull('paid_at')
+                ->whereNull('expiration_queued_at')->where('expires_at', '<=', $now);
+            if ($row = $query->lockForUpdate()->first()) {
+                $query->update(['expiration_queued_at' => $now]);
+                Notification::route('mail', Crypt::decryptString($row->recipient_email))
+                    ->notify(new IqHandoverNotice($row->id, 'expired'));
+            }
+        }, 3);
+    }
+
+    return 0;
+})->purpose('Queue expiration notices for unpaid IQ client transitions.');
+
+if (app()->environment(['local', 'testing'])) {
+    Schedule::command('iq:notify-expired-handovers')->everyFiveMinutes()->withoutOverlapping();
+}
 
 Artisan::command('billing:sync-stripe {tenantId?}', function (StripeBillingService $billing, ?string $tenantId = null): int {
     $query = Tenant::query()

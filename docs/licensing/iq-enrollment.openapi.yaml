@@ -1,0 +1,147 @@
+openapi: 3.1.0
+info:
+  title: Foomake IQ installation enrollment extension
+  version: 1.1.0
+  description: Additive extension to the commercial 1.0.0 baseline. Canonical transcript in iq-enrollment-wire-v1.md.
+servers:
+  - url: /api/commercial/v1
+paths:
+  /iq/enrollment:
+    post:
+      operationId: startAutomaticIqEnrollment
+      security: [{iqHumanBearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/EnrollmentClaim'}
+      responses:
+        '201':
+          description: Installation-key challenge. An accepted reconnect request includes reconnect true.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Challenge'}
+        default: {$ref: '#/components/responses/Problem'}
+  /iq/enrollment/{id}/proof:
+    post:
+      operationId: pollAutomaticIqEnrollmentProof
+      security: [{iqHumanBearer: []}]
+      parameters: [{$ref: '#/components/parameters/EnrollmentId'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SignedRequest'}
+      responses:
+        '200':
+          description: Proof issued to the authorized human context after verification of the installation-key signature
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ExchangeProof'}
+        default: {$ref: '#/components/responses/Problem'}
+  /iq/enrollment/{id}/exchange:
+    post:
+      operationId: redeemAutomaticIqEnrollmentProof
+      security: [{iqHumanBearer: []}]
+      parameters: [{$ref: '#/components/parameters/EnrollmentId'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/SignedRequest'}
+                - type: object
+                  required: [exchange_proof]
+                  properties:
+                    exchange_proof: {$ref: '#/components/schemas/Secret'}
+      responses:
+        '201': {$ref: '#/components/responses/Credentials'}
+        default: {$ref: '#/components/responses/Problem'}
+  /iq/installation-rotation:
+    post:
+      operationId: rotateIqInstallationCredential
+      security: []
+      description: Requires the current refresh credential and a current installation signature. Merchant-declared URLs are never contacted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/SignedRequest'}
+                - type: object
+                  required: [installation_id, refresh_token, deadline]
+                  properties:
+                    installation_id: {type: string, format: uuid}
+                    refresh_token: {$ref: '#/components/schemas/Secret'}
+                    deadline: {type: integer, description: UTC Unix seconds}
+      responses:
+        '200': {$ref: '#/components/responses/Credentials'}
+        default: {$ref: '#/components/responses/Problem'}
+components:
+  securitySchemes:
+    iqHumanBearer: {type: http, scheme: bearer}
+  parameters:
+    EnrollmentId:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+  responses:
+    Credentials:
+      description: Scoped installation credentials
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Credentials'}
+    Problem:
+      description: Enumeration-safe failure
+      content:
+        application/json:
+          schema: {$ref: './openapi.yaml#/components/schemas/Problem'}
+  schemas:
+    Secret:
+      type: string
+      pattern: '^[a-f0-9]{64}$'
+    EnrollmentClaim:
+      type: object
+      required: [site_url, installation_uuid, public_key, environment]
+      properties:
+        site_url: {type: string, format: uri, maxLength: 2048}
+        installation_uuid: {type: string, format: uuid}
+        public_key: {type: string, minLength: 44, maxLength: 44, contentEncoding: base64}
+        reconnect: {type: boolean, default: false, description: Explicitly replace the credential chain of the existing tenant assignment through passwordless account authorization.}
+        environment: {type: string, enum: [production, staging, development]}
+        network_uuid: {type: string, format: uuid}
+        child_site_ref: {type: string, pattern: '^[1-9][0-9]{0,30}$'}
+      dependentRequired:
+        network_uuid: [child_site_ref]
+        child_site_ref: [network_uuid]
+    Challenge:
+      type: object
+      required: [id, nonce, deadline]
+      properties:
+        id: {type: string, format: uuid}
+        nonce: {type: string, pattern: '^[a-f0-9]{64}$'}
+        deadline: {type: integer, description: UTC Unix seconds}
+        reconnect: {type: boolean, const: true, description: Publisher confirmed that it reserved the existing assignment for reconnection.}
+    SignedRequest:
+      type: object
+      required: [request_nonce, signature]
+      properties:
+        request_nonce: {type: string, pattern: '^[a-f0-9]{32}$'}
+        signature: {type: string, minLength: 88, maxLength: 88, contentEncoding: base64}
+    ExchangeProof:
+      type: object
+      required: [exchange_proof, expires_at]
+      properties:
+        exchange_proof: {$ref: '#/components/schemas/Secret'}
+        expires_at: {type: string, format: date-time}
+    Credentials:
+      type: object
+      required: [installation_id, access_token, refresh_token, expires_at]
+      properties:
+        installation_id: {type: string, format: uuid}
+        access_token: {$ref: '#/components/schemas/Secret'}
+        refresh_token: {$ref: '#/components/schemas/Secret'}
+        expires_at: {type: string, format: date-time}

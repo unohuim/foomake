@@ -1,7 +1,8 @@
 <?php
 
 test('registration screen can be rendered', function () {
-    $response = $this->get('/register');
+    $this->withoutVite();
+    $response = $this->get('/?auth=register');
 
     $response->assertStatus(200);
 });
@@ -15,5 +16,5 @@ test('new users can register', function () {
     ]);
 
     $this->assertAuthenticated();
-    $response->assertRedirect(route('dashboard', absolute: false));
+    $response->assertRedirect(route('iq.index', absolute: false));
 });

@@ -25,7 +25,7 @@ class StripeCheckoutSessionFactory
 
         $payload = [
             'mode' => 'subscription',
-            'success_url' => route('admin.index', ['tab' => 'billing']) . '&checkout=success&session_id={CHECKOUT_SESSION_ID}',
+            'success_url' => route('admin.index', ['tab' => 'billing']) . '&checkout=success',
             'cancel_url' => route('admin.index', ['tab' => 'billing', 'checkout' => 'cancelled']),
             'client_reference_id' => (string) $tenant->id,
             'metadata' => [

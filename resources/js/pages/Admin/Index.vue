@@ -1,5 +1,5 @@
 <script setup>
-import { Head, router } from "@inertiajs/vue3";
+import { Head, router, useForm } from "@inertiajs/vue3";
 import { computed, reactive, ref } from "vue";
 
 import ResourceIndex from "../../components/ResourceIndex.vue";
@@ -22,6 +22,14 @@ const activeTab = computed(() => props.adminHub.activeTab || "billing");
 const notice = computed(() => props.adminHub.notice || null);
 const dismissedNotice = ref(false);
 const billing = computed(() => props.adminHub.billing || {});
+const trialForm = useForm({ password: "" });
+
+function startMrpTrial() {
+    trialForm.post(billing.value.mrpTrialUrl, {
+        preserveScroll: true,
+        onFinish: () => trialForm.reset("password"),
+    });
+}
 const connectors = computed(() => props.adminHub.connectors || null);
 const workflows = computed(() => props.adminHub.workflows || null);
 const users = computed(() => props.adminHub.users || {});
@@ -218,6 +226,27 @@ async function submitInvite() {
                                 <p class="mt-2 text-xs text-slate-600">
                                     {{ billing.trialActive && !billing.subscriptionActive ? "Add payment details now and keep access uninterrupted after the trial." : "Start or restore subscription access for this tenant." }}
                                 </p>
+                                <form v-if="billing.mrpTrialUrl" class="mt-4 space-y-2" @submit.prevent="startMrpTrial">
+                                    <p class="text-sm text-slate-700">Start a seven-day MRP trial for this workspace.</p>
+                                    <label for="mrp-trial-password" class="block text-sm font-semibold">Confirm your password</label>
+                                    <input
+                                        id="mrp-trial-password"
+                                        v-model="trialForm.password"
+                                        type="password"
+                                        autocomplete="current-password"
+                                        required
+                                        :aria-invalid="Boolean(trialForm.errors.password)"
+                                        :aria-describedby="trialForm.errors.password ? 'mrp-trial-error' : undefined"
+                                        class="block w-full max-w-xs rounded-lg border-slate-300 text-sm"
+                                    >
+                                    <p v-if="trialForm.errors.password" id="mrp-trial-error" role="alert" class="text-sm text-red-700">
+                                        {{ trialForm.errors.password }}
+                                    </p>
+                                    <button type="submit" :disabled="trialForm.processing" class="rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                                        Start MRP trial
+                                    </button>
+                                </form>
+
                                 <form v-if="billing.canManageBilling" class="mt-4" method="POST" :action="billing.checkoutUrl">
                                     <input type="hidden" name="_token" :value="billing.csrfToken">
                                     <button type="submit" class="w-full cursor-pointer bg-[#111b31] px-4 py-2 text-xs font-semibold uppercase tracking-wide text-white transition hover:bg-[#1d2943]">

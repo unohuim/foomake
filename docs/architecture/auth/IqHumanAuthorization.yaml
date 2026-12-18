@@ -1,0 +1,27 @@
+name: IQ Human Authorization
+type: First-party identity boundary
+location:
+  - app/Http/Controllers/Auth/IqHumanAuthorizationController.php
+  - app/Notifications/IqVerificationCode.php
+purpose: Verify the person using IQ while keeping installation and commercial authority separate.
+when_to_use:
+  - Starting IQ email verification or consuming a verified human exchange
+  - Checking actor-bound authorization before changing a commercial or ownership fact
+when_not_to_use:
+  - Proving control of a WordPress installation
+  - Renewing an installation credential or redeeming a signed release grant
+rules:
+  - Email codes have six decimal digits, expire after ten minutes, and permit five failed attempts per challenge.
+  - Reserve at most five deliveries per rolling hour per normalized email with a sixty-second resend delay. The request response does not disclose account existence.
+  - Exchange proofs expire after five minutes and bind the original challenge, verifier, and installation identifier. A different idempotency key cannot replay a consumed proof.
+  - Human access tokens expire after fifteen minutes. Sign-out revokes only the presented human session.
+  - Fresh email authorization for protected commercial actions lasts ten minutes and binds the actor, tenant, installation, action and exact target.
+  - Product reads and authorized existing downloads or updates do not routinely prompt for a new email code. Entitlement, ownership and the relevant permission still apply.
+public_interface:
+  - startIqHumanAuthorization
+  - verifyIqEmailChallenge
+  - exchangeIqHumanAuthorization
+  - revokeIqHumanSession
+example_usage: |
+  A verified IQ bootstrap session identifies the tenant. Installation approval and
+  permission to confirm a payment are validated separately before either side effect.

@@ -784,6 +784,7 @@ it('28. seeded tasker user does not see make order workflow-owner Todo work', fu
     $this->seed(TenancyRolesPermissionsSeeder::class);
 
     $tenant = Tenant::query()->where('tenant_name', 'FooMake')->firstOrFail();
+    $tenant->forceFill(['trial_ends_at' => now()->addWeek()])->save();
     $user = ($this->makeUser)($tenant, ['email' => 'assigned-tasker@example.test']);
     $tasker = Role::query()->where('name', 'tasker')->firstOrFail();
     $user->roles()->syncWithoutDetaching([$tasker->id]);

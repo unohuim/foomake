@@ -799,7 +799,7 @@ it('normal registration still creates a tenant and admin', function () {
         'email' => 'normal@example.com',
         'password' => 'password',
         'password_confirmation' => 'password',
-    ])->assertRedirect(route('dashboard', absolute: false));
+    ])->assertRedirect(route('iq.index', absolute: false));
 
     $user = User::query()->where('email', 'normal@example.com')->firstOrFail();
 
@@ -816,7 +816,7 @@ it('normal registration requires email verification', function () {
         'email' => 'verify@example.com',
         'password' => 'password',
         'password_confirmation' => 'password',
-    ])->assertRedirect(route('dashboard', absolute: false));
+    ])->assertRedirect(route('iq.index', absolute: false));
 
     $user = User::query()->where('email', 'verify@example.com')->firstOrFail();
 
@@ -825,7 +825,7 @@ it('normal registration requires email verification', function () {
     Notification::assertSentTo($user, VerifyEmail::class);
 
     $this->actingAs($user)
-        ->get(route('dashboard'))
+        ->get(route('iq.index'))
         ->assertOk()
         ->assertSee('Your email is not verified.');
 });

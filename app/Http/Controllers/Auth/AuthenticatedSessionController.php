@@ -6,6 +6,7 @@ use App\Actions\Marketing\LinkVisitorAttributionToUserAction;
 use App\Http\Controllers\Controller;
 use App\Http\Middleware\CaptureVisitorAttribution;
 use App\Http\Requests\Auth\LoginRequest;
+use App\Support\Billing\TenantBillingEntitlement;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -32,7 +33,12 @@ class AuthenticatedSessionController extends Controller
             );
         }
 
-        $response = redirect()->intended(route('dashboard', absolute: false));
+        $tenant = $user?->tenant;
+        $landing = $tenant && app(TenantBillingEntitlement::class)->hasAccess($tenant)
+            ? 'dashboard'
+            : 'iq.index';
+
+        $response = redirect()->intended(route($landing, absolute: false));
 
         if ($request->headers->has('X-Inertia')) {
             return Inertia::location($response->getTargetUrl());

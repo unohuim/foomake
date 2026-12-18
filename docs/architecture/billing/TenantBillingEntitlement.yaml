@@ -16,8 +16,14 @@ when_not_to_use:
   - Tenant data scoping
   - Tenant sales invoices or customer payments
 rules:
+  - A multi-product client handover preserves all source seats during its seven-day invitation window. Only a fully funded, authenticated atomic acceptance changes ownership and releases seats. Each product agreement and its financial history remain independent.
   - Tenant billing entitlement is tenant-wide and applies to all invited users in the tenant.
-  - Normal tenant registration starts a seven-day app-owned trial without payment details.
+  - Registration does not start an MRP trial. A verified authorized billing administrator explicitly activates the seven-day MRP trial without payment details. Existing trial and paid access retain their dates.
+  - A tenant without MRP access may use IQ. MRP entitlement does not grant a plugin entitlement.
+  - Signed Stripe events are accepted within the signature freshness window and deduplicated transactionally. Older events must not overwrite newer subscription state.
+  - Stripe events marked with a commercial agreement do not update legacy MRP billing, even when they use the same provider account.
+  - Provider customer and subscription identifiers each have a single tenant owner. The database prevents duplicate bindings even when events address different tenant rows concurrently.
+  - An authoritative provider refresh advances the ordering marker to the start of the read. Events at that timestamp still reconcile through Stripe.
   - Trial access grants full application access subject to existing user roles and permission gates.
   - Only users with billing-subscription-manage may manage platform billing.
   - Billing admins may add payment details during the app-owned trial through hosted Stripe Checkout.

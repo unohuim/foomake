@@ -30,7 +30,7 @@ const mobileLabels = {
 const entries = computed(() => props.shell.navigation.groups.map((group) => ({
     ...group,
     label: mobileLabels[group.key] ?? group.label,
-    url: group.key === "dashboard" ? group.items[0].url : null,
+    url: ["dashboard", "iq"].includes(group.key) ? group.items[0].url : null,
 })));
 
 const scrollHintStorageKey = computed(() => `fm.mobileNavScrollHint.${props.shell.user.email}`);

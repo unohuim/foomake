@@ -145,7 +145,6 @@ class AdminHubPayloadBuilder
     {
         $tenant = $request->user()->tenant;
         $checkoutStatus = (string) $request->query('checkout', '');
-        $checkoutSessionId = (string) $request->query('session_id', '');
         $checkoutMessage = null;
         $planName = null;
 
@@ -155,24 +154,8 @@ class AdminHubPayloadBuilder
             // Keep admin settings reachable if Stripe metadata is temporarily unavailable.
         }
 
-        if ($checkoutStatus === 'success' && $checkoutSessionId !== '') {
-            try {
-                $syncedTenant = $this->billingService->syncCheckoutSession($checkoutSessionId);
-
-                if ($syncedTenant) {
-                    $tenant = $syncedTenant;
-                }
-            } catch (\Throwable) {
-                // Keep the billing tab reachable if Stripe is briefly unavailable.
-            }
-
-            if ($this->billingEntitlement->hasAccess($tenant)) {
-                $checkoutMessage = $planName !== null
-                    ? __('Subscription confirmed for :plan.', ['plan' => $planName])
-                    : __('Subscription confirmed.');
-            } else {
-                $checkoutMessage = __('Payment received. Waiting for Stripe confirmation.');
-            }
+        if ($checkoutStatus === 'success') {
+            $checkoutMessage = __('Checkout returned. Subscription access updates after Stripe confirmation.');
         } elseif ($checkoutStatus === 'cancelled') {
             $checkoutMessage = __('Checkout cancelled. No billing changes were made.');
         }
@@ -188,6 +171,10 @@ class AdminHubPayloadBuilder
             'trialEndsAt' => $tenant?->trial_ends_at?->format('M j, Y'),
             'billingProvider' => $tenant?->billing_provider,
             'checkoutUrl' => route('billing.checkout.store', absolute: false),
+            'mrpTrialUrl' => ! $this->billingEntitlement->hasAccess($tenant) && $tenant->trial_ends_at === null
+                && $request->user()->hasVerifiedEmail()
+                ? route('billing.mrp-trial.store', absolute: false)
+                : null,
             'canManageBilling' => $request->user()->can('billing-subscription-manage'),
             'csrfToken' => csrf_token(),
         ];

@@ -22,7 +22,6 @@ class BillingController extends Controller
     ): View {
         $tenant = $request->user()->tenant;
         $checkoutStatus = (string) $request->query('checkout', '');
-        $checkoutSessionId = (string) $request->query('session_id', '');
         $checkoutMessage = null;
         $subscriptionPlanName = null;
 
@@ -32,24 +31,8 @@ class BillingController extends Controller
             // Keep billing visible even if Stripe metadata is temporarily unavailable.
         }
 
-        if ($checkoutStatus === 'success' && $checkoutSessionId !== '') {
-            try {
-                $syncedTenant = $billing->syncCheckoutSession($checkoutSessionId);
-
-                if ($syncedTenant) {
-                    $tenant = $syncedTenant;
-                }
-            } catch (\Throwable) {
-                // Keep the billing page reachable even if Stripe is briefly unavailable.
-            }
-
-            if ($entitlement->hasAccess($tenant)) {
-                $checkoutMessage = $subscriptionPlanName !== null
-                    ? __('Subscription confirmed for :plan.', ['plan' => $subscriptionPlanName])
-                    : __('Subscription confirmed.');
-            } else {
-                $checkoutMessage = __('Payment received. Waiting for Stripe confirmation.');
-            }
+        if ($checkoutStatus === 'success') {
+            $checkoutMessage = __('Checkout returned. Subscription access updates after Stripe confirmation.');
         } elseif ($checkoutStatus === 'cancelled') {
             $checkoutMessage = __('Checkout cancelled. No billing changes were made.');
         }

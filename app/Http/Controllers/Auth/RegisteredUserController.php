@@ -12,6 +12,7 @@ use Illuminate\Auth\Events\Registered;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\Rules;
 use Inertia\Inertia;
@@ -32,23 +33,23 @@ class RegisteredUserController extends Controller
             'password' => ['required', 'confirmed', Rules\Password::defaults()],
         ]);
 
-        $tenant = Tenant::create([
-            'tenant_name' => $request->name . "'s Organization",
-            'trial_ends_at' => now()->addDays(7),
-        ]);
+        $user = DB::transaction(function () use ($request): User {
+            $tenant = Tenant::create([
+                'tenant_name' => $request->name . "'s Organization",
+            ]);
 
-        $user = User::create([
-            'tenant_id' => $tenant->id,
-            'name' => $request->name,
-            'email' => $request->email,
-            'password' => Hash::make($request->password),
-        ]);
+            $user = User::create([
+                'tenant_id' => $tenant->id,
+                'name' => $request->name,
+                'email' => $request->email,
+                'password' => Hash::make($request->password),
+            ]);
 
-        $adminRole = Role::firstOrCreate([
-            'name' => 'admin',
-        ]);
+            $adminRole = Role::firstOrCreate(['name' => 'admin']);
+            $user->roles()->syncWithoutDetaching([$adminRole->id]);
 
-        $user->roles()->syncWithoutDetaching([$adminRole->id]);
+            return $user;
+        });
 
         $linkAttribution->execute(
             $request->cookies->get(CaptureVisitorAttribution::COOKIE_NAME),
@@ -59,12 +60,14 @@ class RegisteredUserController extends Controller
 
         Auth::login($user);
 
-        $dashboardUrl = route('dashboard', absolute: false);
+        $request->session()->regenerate();
+
+        $workspaceUrl = route('iq.index', absolute: false);
 
         if ($request->headers->has('X-Inertia')) {
-            return Inertia::location($dashboardUrl);
+            return Inertia::location($workspaceUrl);
         }
 
-        return redirect($dashboardUrl);
+        return redirect($workspaceUrl);
     }
 }

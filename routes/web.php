@@ -4,9 +4,27 @@ use App\Http\Controllers\Admin\AdminHubController;
 use App\Http\Controllers\Admin\MarketingController;
 use App\Http\Controllers\Admin\UserManagementController;
 use App\Http\Controllers\Auth\EmailVerificationGraceBannerController;
+use App\Http\Controllers\Auth\IqHumanAuthorizationController;
+use App\Http\Controllers\Auth\IqInstallationEnrollmentController;
 use App\Http\Controllers\BillingCheckoutController;
 use App\Http\Controllers\BillingWebhookController;
 use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\IqAgencyManagementController;
+use App\Http\Controllers\IqAgencyPortfolioController;
+use App\Http\Controllers\IqDomainMigrationController;
+use App\Http\Controllers\IqHandoverController;
+use App\Http\Controllers\IqCatalogController;
+use App\Http\Controllers\IqCheckoutController;
+use App\Http\Controllers\IqPriceDraftController;
+use App\Http\Controllers\IqSandboxArchiveController;
+use App\Http\Controllers\IqSiteUpdatePolicyController;
+use App\Http\Controllers\IqSupportUploadController;
+use App\Http\Controllers\IqBillingController;
+use App\Http\Controllers\IqPublisherTrustController;
+use App\Http\Controllers\IqPublisherReleaseController;
+use App\Http\Controllers\IqPublisherCommandController;
+use App\Http\Controllers\IqWorkspaceController;
+use App\Http\Controllers\MrpTrialController;
 use App\Http\Controllers\InventoryCountController;
 use App\Http\Controllers\ItemController;
 use App\Http\Controllers\ItemPurchaseOptionPriceController;
@@ -46,6 +64,7 @@ use App\Http\Controllers\UomController;
 use App\Http\Controllers\WorkflowStageController;
 use App\Http\Controllers\WorkflowTaskTemplateController;
 use App\Http\Controllers\WordPressPluginApiController;
+use App\Http\Middleware\CaptureVisitorAttribution;
 use App\Http\Middleware\EnsureEmailVerifiedOrInGracePeriod;
 use App\Http\Middleware\EnsureTenantBillingAccess;
 use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
@@ -85,7 +104,7 @@ Route::get('/privacy', PublicPrivacyController::class)
     ->name('privacy');
 
 Route::post('/billing/stripe/webhook', [BillingWebhookController::class, 'store'])
-    ->withoutMiddleware([VerifyCsrfToken::class])
+    ->withoutMiddleware([CaptureVisitorAttribution::class, ValidateCsrfToken::class, VerifyCsrfToken::class])
     ->name('billing.stripe.webhook');
 
 Route::prefix('/api/wordpress-plugin')
@@ -103,6 +122,221 @@ Route::prefix('/api/wordpress-plugin')
         Route::get('/status', [WordPressPluginApiController::class, 'status'])
             ->name('api.wordpress-plugin.status');
     });
+
+Route::get('/iq/{section?}', [IqWorkspaceController::class, 'show'])
+    ->middleware(['auth', EnsureEmailVerifiedOrInGracePeriod::class])
+    ->whereIn('section', ['products', 'websites', 'licenses', 'discover', 'support'])
+    ->name('iq.index');
+
+Route::prefix('/iq/agency')->middleware(['auth', 'verified'])->group(function (): void {
+    Route::get('/', [IqAgencyManagementController::class, 'index'])->name('iq.agency.index');
+    Route::post('/approvals', [IqAgencyManagementController::class, 'requestApproval'])
+        ->middleware('throttle:5,60,iq-agency-email')->name('iq.agency.request');
+    Route::get('/approvals/{approval}', [IqAgencyManagementController::class, 'review'])
+        ->whereUuid('approval')->middleware(['signed', 'throttle:30,1,iq-agency-approval'])->name('iq.agency.approval');
+    Route::post('/approvals/{approval}', [IqAgencyManagementController::class, 'confirm'])
+        ->whereUuid('approval')->middleware(['signed', 'throttle:30,1,iq-agency-approval']);
+});
+
+Route::get('/api/commercial/v1/billing/subscriptions', [IqBillingController::class, 'index'])
+    ->middleware('throttle:30,1,iq-billing-read');
+Route::get('/api/commercial/v1/billing/documents', [IqBillingController::class, 'documents'])
+    ->middleware('throttle:30,1,iq-billing-documents');
+Route::prefix('/api/commercial/v1/billing')->withoutMiddleware([
+    CaptureVisitorAttribution::class, StartSession::class, ShareErrorsFromSession::class,
+    ValidateCsrfToken::class, VerifyCsrfToken::class,
+])->middleware('throttle:30,1,iq-billing-changes')->group(function (): void {
+    Route::post('/subscriptions/{subscriptionId}/previews', [IqBillingController::class, 'previewChange'])->whereUuid('subscriptionId');
+    Route::post('/subscriptions/{subscriptionId}/changes', [IqBillingController::class, 'confirmChange'])->whereUuid('subscriptionId');
+    Route::get('/operations/{operationId}', [IqBillingController::class, 'changeStatus'])->whereUuid('operationId');
+});
+Route::post('/api/commercial/v1/billing/portal', [IqBillingController::class, 'portal'])
+    ->withoutMiddleware([CaptureVisitorAttribution::class, StartSession::class, ShareErrorsFromSession::class,
+        ValidateCsrfToken::class, VerifyCsrfToken::class])
+    ->middleware('throttle:12,1,iq-billing-portal');
+
+Route::middleware(['auth', 'verified'])->group(function (): void {
+    Route::prefix('/admin/iq-commercial/support')->middleware('throttle:12,1')->group(function (): void {
+        Route::post('/submissions/{submissionId}/close', [IqSupportUploadController::class, 'close'])->whereUuid('submissionId');
+        Route::post('/attachments/{attachmentId}/retain', [IqSupportUploadController::class, 'retain'])->whereUuid('attachmentId');
+        Route::delete('/attachments/{attachmentId}', [IqSupportUploadController::class, 'deleteAttachment'])->whereUuid('attachmentId');
+    });
+    Route::prefix('/api/commercial/v1/admin/support')->middleware('throttle:30,1')->group(function (): void {
+        Route::get('/submissions', [IqSupportUploadController::class, 'review']);
+        Route::get('/submissions/{submissionId}', [IqSupportUploadController::class, 'detail'])->whereUuid('submissionId');
+        Route::get('/attachments/{attachmentId}', [IqSupportUploadController::class, 'grant'])->whereUuid('attachmentId');
+        Route::get('/attachments/{attachmentId}/file', [IqSupportUploadController::class, 'download'])
+            ->whereUuid('attachmentId')->name('admin.iq-commercial.support-file');
+    });
+    Route::post('/api/commercial/v1/admin/handovers/{handoverId}/extensions', [IqHandoverController::class, 'extend'])
+        ->whereUuid('handoverId')->middleware('throttle:12,1');
+    Route::post('/api/commercial/v1/admin/domain-migrations/{migrationId}/extensions', [IqDomainMigrationController::class, 'extend'])
+        ->whereUuid('migrationId')->middleware('throttle:12,1');
+    Route::post('/api/commercial/v1/admin/update-requests', [IqPublisherCommandController::class, 'store'])
+        ->middleware('throttle:12,1')->name('admin.iq-commercial.force-updates');
+    Route::post('/api/commercial/v1/admin/rollback-requests', [IqPublisherCommandController::class, 'store'])
+        ->middleware('throttle:12,1')->name('admin.iq-commercial.rollback');
+    Route::get('/api/commercial/v1/admin/update-requests/{batchId}', [IqPublisherCommandController::class, 'show'])->whereUuid('batchId');
+    Route::get('/api/commercial/v1/admin/releases', [IqPublisherReleaseController::class, 'index'])
+        ->name('admin.iq-commercial.releases');
+    Route::post('/api/commercial/v1/admin/products/{productId}/release-candidates', [IqPublisherReleaseController::class, 'store'])
+        ->middleware('throttle:12,1')->name('admin.iq-commercial.release-candidates');
+    Route::post('/api/commercial/v1/admin/releases/{releaseId}/actions', [IqPublisherReleaseController::class, 'moderate'])
+        ->whereUuid('releaseId')->middleware('throttle:12,1')->name('admin.iq-commercial.release-actions');
+    Route::post('/admin/iq-commercial/trust/{purpose}', [IqPublisherTrustController::class, 'store'])
+        ->whereIn('purpose', ['entitlement', 'release'])->middleware('throttle:12,1');
+    Route::get('/admin/iq-commercial', [IqWorkspaceController::class, 'publisher'])
+        ->name('admin.iq-commercial.index');
+    Route::get('/admin/iq-commercial/catalog', [IqCatalogController::class, 'publisher'])
+        ->name('admin.iq-commercial.catalog');
+    Route::post('/admin/iq-commercial/catalog', [IqCatalogController::class, 'store'])
+        ->middleware('throttle:12,1')
+        ->name('admin.iq-commercial.catalog.store');
+    Route::put('/admin/iq-commercial/catalog/{productId}', [IqCatalogController::class, 'update'])
+        ->middleware('throttle:12,1')
+        ->name('admin.iq-commercial.catalog.update');
+    Route::post('/admin/iq-commercial/catalog/{productId}/price-drafts', [IqPriceDraftController::class, 'store'])
+        ->middleware('throttle:12,1')
+        ->name('admin.iq-commercial.catalog.price-draft');
+});
+
+Route::post('/admin/billing/mrp-trial', [MrpTrialController::class, 'store'])
+    ->middleware(['auth', EnsureEmailVerifiedOrInGracePeriod::class, 'throttle:6,1'])
+    ->name('billing.mrp-trial.store');
+
+Route::post('/api/commercial/v1/internal/github-release-candidates', [IqPublisherReleaseController::class, 'github'])
+    ->middleware('throttle:10,1,iq-candidate-ci')->withoutMiddleware([
+        CaptureVisitorAttribution::class, StartSession::class, ShareErrorsFromSession::class,
+        ValidateCsrfToken::class, VerifyCsrfToken::class,
+    ]);
+
+Route::get('/api/commercial/v1/trust/keysets/{purpose}', [IqPublisherTrustController::class, 'show'])
+    ->whereIn('purpose', ['entitlement', 'release'])->middleware('throttle:60,1')
+    ->withoutMiddleware([CaptureVisitorAttribution::class, StartSession::class, ShareErrorsFromSession::class,
+        ValidateCsrfToken::class, VerifyCsrfToken::class]);
+
+Route::prefix('/api/commercial/v1/catalog')
+    ->withoutMiddleware([
+        CaptureVisitorAttribution::class,
+        StartSession::class,
+        ShareErrorsFromSession::class,
+        ValidateCsrfToken::class,
+        VerifyCsrfToken::class,
+    ])
+    ->group(function (): void {
+        Route::get('/', [IqCatalogController::class, 'list'])->name('commercial.catalog.index');
+        Route::get('/{productId}', [IqCatalogController::class, 'show'])->name('commercial.catalog.show');
+    });
+
+Route::prefix('/api/commercial/v1/iq')->withoutMiddleware([
+    CaptureVisitorAttribution::class,
+    StartSession::class,
+    ShareErrorsFromSession::class,
+    ValidateCsrfToken::class,
+    VerifyCsrfToken::class,
+])->group(function (): void {
+    Route::post('human-auth/requests', [IqHumanAuthorizationController::class, 'start'])->middleware('throttle:20,1');
+    Route::post('human-auth/requests/{challengeId}/email-verifications', [IqHumanAuthorizationController::class, 'verifyEmail'])
+        ->whereUuid('challengeId')->middleware('throttle:30,1');
+    Route::post('human-auth/requests/{challengeId}/exchange', [IqHumanAuthorizationController::class, 'exchange'])
+        ->whereUuid('challengeId')->middleware('throttle:30,1');
+    Route::delete('human-session', [IqHumanAuthorizationController::class, 'revoke'])->middleware('throttle:30,1');
+    Route::post('enrollment', [IqInstallationEnrollmentController::class, 'start'])->middleware('throttle:15,1,iq-enroll');
+    Route::post('enrollment/{id}/proof', [IqInstallationEnrollmentController::class, 'proof'])
+        ->whereUuid('id')->middleware('throttle:30,1,iq-proof');
+    Route::post('enrollment/{id}/exchange', [IqInstallationEnrollmentController::class, 'exchange'])
+        ->whereUuid('id')->middleware('throttle:20,1,iq-exchange');
+    Route::post('installation-rotation', [IqInstallationEnrollmentController::class, 'rotate'])->middleware('throttle:20,1,iq-rotation');
+    Route::get('agency/clients', [IqAgencyPortfolioController::class, 'clients'])->middleware('throttle:30,1');
+    Route::post('agency/client-intents', [IqAgencyPortfolioController::class, 'createClientIntent'])->middleware('throttle:30,1');
+    Route::post('agency/clients', [IqAgencyPortfolioController::class, 'createClient'])->middleware('throttle:30,1');
+    Route::post('agency/handovers', [IqHandoverController::class, 'create'])->middleware('throttle:20,1');
+    Route::get('agency/handovers/{handoverId}', [IqHandoverController::class, 'show'])->whereUuid('handoverId')->middleware('throttle:30,1');
+    Route::get('agency/portfolio', [IqAgencyPortfolioController::class, 'portfolio'])->middleware('throttle:30,1');
+});
+
+Route::prefix('/api/commercial/v1/sites/{siteId}/products/{productId}/update-policy')->withoutMiddleware([
+    CaptureVisitorAttribution::class, StartSession::class, ShareErrorsFromSession::class,
+    ValidateCsrfToken::class, VerifyCsrfToken::class,
+])->middleware('throttle:20,1,iq-update-policy')->group(function (): void {
+    Route::get('/', [IqSiteUpdatePolicyController::class, 'show'])->whereUuid('siteId');
+    Route::put('/', [IqSiteUpdatePolicyController::class, 'update'])->whereUuid('siteId');
+});
+
+Route::prefix('/api/commercial/v1/products/{productId}/site-priority')->withoutMiddleware([
+    CaptureVisitorAttribution::class, StartSession::class, ShareErrorsFromSession::class,
+    ValidateCsrfToken::class, VerifyCsrfToken::class,
+])->middleware('throttle:20,1,iq-site-priority')->group(function (): void {
+    Route::get('/', [IqAgencyPortfolioController::class, 'sitePriority']);
+    Route::put('/', [IqAgencyPortfolioController::class, 'saveSitePriority']);
+});
+
+Route::prefix('/api/commercial/v1/sites/{siteId}')->withoutMiddleware([
+    CaptureVisitorAttribution::class, StartSession::class, ShareErrorsFromSession::class,
+    ValidateCsrfToken::class, VerifyCsrfToken::class,
+])->middleware('throttle:20,1,iq-agency-assignment')->group(function (): void {
+    Route::post('products/{productId}/actions', [IqAgencyPortfolioController::class, 'moveAssignment'])->whereUuid('siteId');
+    Route::post('domain-migrations', [IqDomainMigrationController::class, 'start'])->whereUuid('siteId');
+    Route::get('domain-migrations/{migrationId}', [IqDomainMigrationController::class, 'show'])->whereUuid('siteId')->whereUuid('migrationId');
+    Route::post('domain-migrations/{migrationId}/end', [IqDomainMigrationController::class, 'close'])->whereUuid('siteId')->whereUuid('migrationId');
+    Route::get('operations/{operationId}', [IqAgencyPortfolioController::class, 'siteOperation'])->whereUuid('siteId')->whereUuid('operationId');
+});
+
+Route::post('/api/commercial/v1/handover/accept', [IqHandoverController::class, 'accept'])->withoutMiddleware([
+    CaptureVisitorAttribution::class, StartSession::class, ShareErrorsFromSession::class,
+    ValidateCsrfToken::class, VerifyCsrfToken::class,
+])->middleware('throttle:20,1,iq-handover-accept');
+
+Route::prefix('/api/commercial/v1/installation')->withoutMiddleware([
+    CaptureVisitorAttribution::class, StartSession::class, ShareErrorsFromSession::class,
+    ValidateCsrfToken::class, VerifyCsrfToken::class,
+])->middleware('throttle:30,1,iq-installation')->group(function (): void {
+    Route::get('context', [IqInstallationEnrollmentController::class, 'context']);
+    Route::post('entitlements', [IqInstallationEnrollmentController::class, 'entitlement']);
+    Route::post('update-commands/claim', [IqPublisherCommandController::class, 'claim']);
+    Route::get('update-commands/{commandId}/archive', [IqPublisherCommandController::class, 'download'])->whereUuid('commandId');
+    Route::post('update-commands/{commandId}/outcomes', [IqPublisherCommandController::class, 'report'])->whereUuid('commandId');
+    Route::post('manifests', [IqSandboxArchiveController::class, 'manifest']);
+    Route::delete('credentials', [IqInstallationEnrollmentController::class, 'revoke']);
+});
+
+Route::prefix('/api/commercial/v1/support/uploads')->withoutMiddleware([
+    CaptureVisitorAttribution::class, StartSession::class, ShareErrorsFromSession::class,
+    ValidateCsrfToken::class, VerifyCsrfToken::class,
+])->middleware('throttle:12,1,iq-support-upload')->group(function (): void {
+    Route::post('/', [IqSupportUploadController::class, 'start']);
+    Route::put('/{grantId}', [IqSupportUploadController::class, 'receive'])->whereUuid('grantId')->name('iq.support.upload');
+});
+
+Route::post('/api/commercial/v1/support/submissions', [IqSupportUploadController::class, 'submit'])
+    ->withoutMiddleware([CaptureVisitorAttribution::class,
+        ValidateCsrfToken::class, VerifyCsrfToken::class])->middleware('throttle:12,1,iq-support-submission');
+
+Route::get('/iq/checkout/return', [IqCheckoutController::class, 'hostedReturn'])
+    ->withoutMiddleware([CaptureVisitorAttribution::class])->name('iq.checkout.return');
+
+Route::prefix('/api/commercial/v1/checkout')->withoutMiddleware([
+    CaptureVisitorAttribution::class, StartSession::class, ShareErrorsFromSession::class,
+    ValidateCsrfToken::class, VerifyCsrfToken::class,
+])->middleware('throttle:20,1,iq-checkout')->group(function (): void {
+    Route::post('quotes', [IqCheckoutController::class, 'quote']);
+    Route::post('quotes/{id}/session', [IqCheckoutController::class, 'start'])->whereUuid('id');
+    Route::get('operations/{id}', [IqCheckoutController::class, 'status'])->whereUuid('id');
+});
+
+Route::prefix('/api/commercial/v1')->withoutMiddleware([
+    CaptureVisitorAttribution::class, StartSession::class, ShareErrorsFromSession::class,
+    ValidateCsrfToken::class, VerifyCsrfToken::class,
+])->middleware('throttle:20,1,iq-archive')->group(function (): void {
+    Route::get('releases', [IqSandboxArchiveController::class, 'index']);
+    Route::post('releases/{releaseId}/download', [IqSandboxArchiveController::class, 'authorizeDownload']);
+    Route::get('downloads/{grant}', [IqSandboxArchiveController::class, 'deliver'])
+        ->where('grant', '[a-f0-9]{64}')->name('commercial.archive.deliver');
+});
+
+Route::delete('/api/commercial/v1/installations/{id}/credentials', [IqInstallationEnrollmentController::class, 'revokeForTenant'])
+    ->whereUuid('id')->withoutMiddleware([CaptureVisitorAttribution::class, StartSession::class, ShareErrorsFromSession::class,
+        ValidateCsrfToken::class, VerifyCsrfToken::class])->middleware('throttle:15,1,iq-remote-revocation');
 
 Route::get('/dashboard', DashboardController::class)
     ->middleware(['auth', EnsureEmailVerifiedOrInGracePeriod::class, EnsureTenantBillingAccess::class])

@@ -3,6 +3,7 @@
 namespace App\Support\Billing;
 
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
 /**
@@ -10,15 +11,20 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
  */
 class StripeWebhookHandler
 {
+    private const SIGNATURE_TOLERANCE_SECONDS = 300;
+
     /**
      * Create a new webhook handler instance.
      */
-    public function __construct(private readonly StripeBillingService $billingService)
+    public function __construct(
+        private readonly StripeBillingService $billingService,
+        private readonly CommercialStripeBilling $commercialBilling,
+    )
     {
     }
 
     /**
-     * Verify and apply the webhook request.
+     * Verify and apply the webhook request exactly once per provider event.
      */
     public function handle(Request $request): void
     {
@@ -26,29 +32,77 @@ class StripeWebhookHandler
         $this->verifySignature($payload, (string) $request->header('Stripe-Signature'));
 
         $event = json_decode($payload, true);
+        $eventId = $event['id'] ?? null;
+        $createdAt = $event['created'] ?? null;
+        $type = $event['type'] ?? null;
+        $object = $event['data']['object'] ?? null;
 
-        if (! is_array($event)) {
-            throw new HttpException(400, 'Invalid Stripe payload.');
+        if (! is_string($eventId) || $eventId === '' || strlen($eventId) > 128
+            || ! is_int($createdAt) || $createdAt <= 0 || ! is_string($type) || ! is_array($object)) {
+            throw new HttpException(400, 'Invalid Stripe event.');
         }
 
-        $type = (string) ($event['type'] ?? '');
-        $object = $event['data']['object'] ?? [];
+        $agreementId = $object['parent']['subscription_details']['metadata'][CommercialStripeBilling::AGREEMENT_METADATA]
+            ?? $object['subscription_details']['metadata'][CommercialStripeBilling::AGREEMENT_METADATA] ?? null;
+        $commercialPayment = in_array($type, ['invoice.payment_succeeded', 'invoice.payment_failed'], true)
+            && is_string($agreementId)
+            && ($event['livemode'] ?? null) === false
+            && ($object['livemode'] ?? null) === false
+            && app()->environment(['local', 'testing']) && filled(config('services.stripe.commercial_test_prices'));
+        $expirationAgreement = $object['metadata'][CommercialStripeBilling::AGREEMENT_METADATA] ?? null;
+        if ($type === 'checkout.session.expired' && ($event['livemode'] ?? null) === false
+            && ($object['livemode'] ?? null) === false && is_string($expirationAgreement) && is_string($object['id'] ?? null)
+            && app()->environment(['local', 'testing']) && filled(config('services.stripe.commercial_test_prices'))) {
+            $this->commercialBilling->handoverCheckoutProgress($expirationAgreement, $object['id']);
 
-        if (! is_array($object)) {
-            throw new HttpException(400, 'Invalid Stripe object.');
+            return;
         }
 
-        match ($type) {
-            'checkout.session.completed' => $this->billingService->applyCheckoutSession($object),
+        if (! $commercialPayment && ! in_array($type, [
+            'checkout.session.completed',
             'customer.subscription.created',
             'customer.subscription.updated',
-            'customer.subscription.deleted' => $this->billingService->applySubscription($object),
-            default => null,
-        };
+            'customer.subscription.deleted',
+        ], true)) {
+            return;
+        }
+
+        if (! $commercialPayment && array_key_exists(CommercialStripeBilling::AGREEMENT_METADATA, (array) ($object['metadata'] ?? []))) {
+            return;
+        }
+
+        DB::transaction(function () use ($eventId, $createdAt, $type, $object, $commercialPayment, $agreementId): void {
+            $inserted = DB::table('stripe_webhook_events')->insertOrIgnore([
+                'event_id' => $eventId,
+                'provider_created_at' => $createdAt,
+            ]);
+
+            if ($inserted === 0) {
+                return;
+            }
+
+            if ($commercialPayment) {
+                if ($type === 'invoice.payment_failed') {
+                    $this->commercialBilling->recordFailedRenewal($object, $agreementId, $createdAt);
+                } else {
+                    $this->commercialBilling->applyPaidInvoice($object, $agreementId);
+                }
+
+                return;
+            }
+
+            if ($type === 'checkout.session.completed') {
+                $this->billingService->applyCheckoutSession($object, $createdAt);
+
+                return;
+            }
+
+            $this->billingService->applySubscription($object, $createdAt);
+        }, 3);
     }
 
     /**
-     * Verify the Stripe request signature.
+     * Verify the Stripe timestamp and raw-body signature, allowing overlap signatures.
      */
     private function verifySignature(string $payload, string $signatureHeader): void
     {
@@ -58,25 +112,26 @@ class StripeWebhookHandler
             throw new HttpException(500, 'Stripe webhook secret is not configured.');
         }
 
-        $parts = collect(explode(',', $signatureHeader))
-            ->mapWithKeys(function (string $part): array {
-                [$key, $value] = array_pad(explode('=', $part, 2), 2, '');
+        $parts = [];
+        foreach (explode(',', $signatureHeader) as $part) {
+            [$key, $value] = array_pad(explode('=', trim($part), 2), 2, '');
+            $parts[$key][] = $value;
+        }
 
-                return [$key => $value];
-            });
-
-        $timestamp = (string) $parts->get('t', '');
-        $signature = (string) $parts->get('v1', '');
-
-        if ($timestamp === '' || $signature === '') {
-            throw new HttpException(400, 'Invalid Stripe signature.');
+        $timestamps = $parts['t'] ?? [];
+        $timestamp = $timestamps[0] ?? '';
+        if (count($timestamps) !== 1 || ! ctype_digit($timestamp)
+            || abs(now()->timestamp - (int) $timestamp) > self::SIGNATURE_TOLERANCE_SECONDS) {
+            throw new HttpException(400, 'Invalid Stripe signature timestamp.');
         }
 
         $expected = hash_hmac('sha256', $timestamp . '.' . $payload, $secret);
-
-        if (! hash_equals($expected, $signature)) {
-            throw new HttpException(400, 'Invalid Stripe signature.');
+        foreach ($parts['v1'] ?? [] as $signature) {
+            if (hash_equals($expected, $signature)) {
+                return;
+            }
         }
-    }
 
+        throw new HttpException(400, 'Invalid Stripe signature.');
+    }
 }
