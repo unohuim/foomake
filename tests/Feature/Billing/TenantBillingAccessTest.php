@@ -854,7 +854,11 @@ it('renders the separate publisher workspace for the super admin', function (): 
             ->where('candidateUrl', '/api/commercial/v1/admin/products/foomake-referrals/release-candidates')
             ->where('forceUpdatesUrl', '/api/commercial/v1/admin/update-requests')
             ->where('rollbackUrl', '/api/commercial/v1/admin/rollback-requests')
-            ->where('releaseApprovalAvailable', false));
+            ->where('releaseApprovalAvailable', false)
+            ->where('summary.products', 0)
+            ->where('summary.subscriptions', 0)
+            ->where('summary.customers', 0)
+            ->where('summary.sites', 0));
 });
 
 it('starts an MRP trial only after a verified billing administrator confirms it', function (): void {
