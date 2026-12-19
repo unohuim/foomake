@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Models\CommercialCatalogProduct;
 use App\Models\Role;
 use App\Models\User;
 use App\Support\Inertia\WordPressDirectoryAnalytics;
@@ -21,10 +22,12 @@ it('limits the portfolio and plugin detail to verified super admins', function (
     $path = '/admin/iq-commercial/analytics';
     $this->get($path)->assertRedirect('/?auth=login');
     $this->actingAs(User::factory()->create())->get($path)->assertForbidden();
+    $this->post('/admin/iq-commercial/catalog/sync')->assertForbidden();
 
     $owner = User::factory()->unverified()->create();
     $owner->roles()->attach(Role::query()->create(['name' => 'super-admin']));
     $this->actingAs($owner)->get($path)->assertRedirect(route('verification.notice'));
+    $this->post('/admin/iq-commercial/catalog/sync')->assertRedirect(route('verification.notice'));
     $owner->markEmailAsVerified();
     $this->actingAs($owner->refresh())->get($path)->assertInertia(fn (AssertableInertia $page) => $page
         ->component('Iq/Analytics')->where('plugins', [])->where('metrics', null));
@@ -62,6 +65,10 @@ it('retains daily and cumulative downloads independently and leaves missing metr
         if (($query['action'] ?? '') === 'plugin_information') {
             return Http::response([
                 'slug' => $slug, 'active_installs' => 0, 'downloaded' => 91, 'rating' => 0, 'num_ratings' => 0,
+                'author_profile' => 'https://profiles.wordpress.org/foomake/',
+                'short_description' => 'A published WooCommerce referral plugin.',
+                'requires' => '7.1', 'requires_php' => '7.4', 'requires_plugins' => ['woocommerce'],
+                'banners' => ['high' => "https://ps.w.org/$slug/assets/banner.png"],
                 'versions' => ['0.23.2' => '', '0.30.4' => '', 'trunk' => ''], 'version' => '0.30.4',
                 'support_threads' => 4, 'support_threads_resolved' => 3,
             ]);
@@ -78,10 +85,23 @@ it('retains daily and cumulative downloads independently and leaves missing metr
 
     $this->artisan('iq:collect-wordpress-stats')->assertExitCode(0);
     $this->artisan('iq:collect-wordpress-stats')->assertExitCode(0);
-    $this->assertDatabaseCount('iq_wordpress_directory_observations', 6);
+    $this->assertDatabaseCount('iq_wordpress_directory_observations', 7);
+    $this->assertDatabaseCount('commercial_catalog_products', 1);
+    $product = CommercialCatalogProduct::query()->where('slug', $slug)->firstOrFail();
+    expect($product->visibility)->toBe('published')
+        ->and($product->images)->toBe(["https://ps.w.org/$slug/assets/banner.png"])
+        ->and($product->editions[0]['dependency_slugs'])->toBe(['woocommerce']);
+    $product->update(['name' => 'Edited publisher name', 'visibility' => 'draft']);
 
     $owner = User::factory()->create();
     $owner->roles()->attach(Role::query()->create(['name' => 'super-admin']));
+    $this->travel(1)->second();
+    $this->actingAs($owner)->post('/admin/iq-commercial/catalog/sync')->assertRedirect('/admin/iq-commercial/catalog');
+    expect($product->refresh()->name)->toBe('Edited publisher name')
+        ->and($product->visibility)->toBe('draft');
+    $this->get('/admin/iq-commercial/catalog')->assertInertia(fn (AssertableInertia $page) => $page
+        ->where('synchronization.latest.source', 'manual')
+        ->where('directoryListings.0.version', '0.30.4'));
     $this->actingAs($owner)->get('/admin/iq-commercial/analytics?plugin=' . $slug)
         ->assertInertia(fn (AssertableInertia $page) => $page
             ->component('Iq/Analytics')

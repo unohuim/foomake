@@ -16,6 +16,7 @@ rules:
   - Only verified Super Admins may access the publisher analytics workspace.
   - Store aggregate public observations by plugin, source, and source day. Collection may retry without duplicating an observation.
   - Source failures preserve prior successful observations. Missing values remain unknown.
+  - Deployment bootstrap, scheduled collection and manual synchronization retain distinct provenance. A bootstrapped observation does not count as a successful scheduler run.
   - The directory download summary and installer metadata totals retain their independent provenance.
   - The directory active install counter is a bucket. An API zero for an observed listing means fewer than ten active installations.
   - Compare complete reporting windows only. Dated keyword observations describe the first English United States installer search page.

@@ -1,0 +1,142 @@
+{
+  "collectedAt": "2026-12-19T01:41:31Z",
+  "plugin": "foomake-referrals",
+  "listing": {
+    "name": "Foomake Referrals – Referral Program for WooCommerce",
+    "version": "0.30.4",
+    "updated": "2026-12-17 5:56pm GMT",
+    "activeInstalls": 0,
+    "downloadsFromInfo": 91,
+    "ratingPercent": 0,
+    "ratingCount": 0,
+    "ratings": [
+      {
+        "stars": 5,
+        "count": 0
+      },
+      {
+        "stars": 4,
+        "count": 0
+      },
+      {
+        "stars": 3,
+        "count": 0
+      },
+      {
+        "stars": 2,
+        "count": 0
+      },
+      {
+        "stars": 1,
+        "count": 0
+      }
+    ],
+    "supportThreads": 0,
+    "supportResolved": 0,
+    "versions": [
+      "0.30.4",
+      "0.23.2"
+    ]
+  },
+  "totals": {
+    "today": null,
+    "yesterday": 42,
+    "last_week": 141,
+    "all_time": 141
+  },
+  "distribution": [],
+  "search": [
+    {
+      "term": "Foomake Referrals – Referral Program for WooCommerce",
+      "position": 1,
+      "limit": 24,
+      "locale": "en_US"
+    },
+    {
+      "term": "woocommerce referral program",
+      "position": null,
+      "limit": 24,
+      "locale": "en_US"
+    }
+  ],
+  "downloads": {
+    "2026-12-17": 99,
+    "2026-12-18": 42
+  },
+  "products": [
+    {
+      "slug": "foomake-referrals",
+      "name": "Foomake Referrals – Referral Program for WooCommerce",
+      "description": "Free WooCommerce referral plugin. Launch quickly with sensible defaults, short links on your own domain and customer store credit rewards.",
+      "visibility": "published",
+      "images": [
+        "https://ps.w.org/foomake-referrals/assets/banner-1544x500.png?rev=3874239",
+        "https://ps.w.org/foomake-referrals/assets/icon-256x256.png?rev=3874239"
+      ],
+      "features": [
+        "Referral links on the merchant’s domain",
+        "Customer store credit rewards"
+      ],
+      "editions": [
+        {
+          "slug": "foomake-referrals",
+          "distribution": "directory",
+          "commercial": false,
+          "dependency_slugs": [
+            "woocommerce"
+          ],
+          "compatibility": {
+            "php": "7.4",
+            "wp": "7.1",
+            "wc": "11.3"
+          },
+          "directory_url": "https://wordpress.org/plugins/foomake-referrals/"
+        }
+      ]
+    },
+    {
+      "slug": "foomake-referrals-pro",
+      "name": "Foomake Referrals Pro",
+      "description": "Premium edition of Foomake Referrals for WooCommerce.",
+      "visibility": "draft",
+      "images": [],
+      "features": [],
+      "editions": [
+        {
+          "slug": "foomake-referrals-pro",
+          "distribution": "private",
+          "commercial": true,
+          "dependency_slugs": [
+            "foomake-referrals",
+            "foomake-iq"
+          ],
+          "compatibility": {
+            "php": "7.4",
+            "wp": "7.1",
+            "wc": "11.3"
+          }
+        }
+      ]
+    },
+    {
+      "slug": "foomake-iq",
+      "name": "IQ by Foomake",
+      "description": "WordPress content audits and connected Foomake services.",
+      "visibility": "draft",
+      "images": [],
+      "features": [],
+      "editions": [
+        {
+          "slug": "foomake-iq",
+          "distribution": "directory",
+          "commercial": false,
+          "dependency_slugs": [],
+          "compatibility": {
+            "php": "7.4",
+            "wp": "7.1"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -8,7 +8,23 @@ const props = defineProps({
     shell: { type: Object, required: true },
     products: { type: Array, required: true },
     storeUrl: { type: String, required: true },
+    directoryListings: { type: Array, required: true },
+    synchronization: { type: Object, required: true },
+    syncUrl: { type: String, required: true },
 });
+
+const directorySync = useForm({});
+const listingFor = (record) => props.directoryListings.find((listing) => listing.slug === record.slug
+    || record.editions.some((edition) => edition.distribution === "directory" && edition.slug === listing.slug));
+const formattedRun = (run) => new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium", timeStyle: "short", timeZone: "UTC",
+}).format(new Date(run.at));
+const releaseLabel = (record) => {
+    if (record.visibility !== "draft") return record.visibility.replace("_", " ");
+    if (record.slug === "foomake-iq") return "Development";
+    return record.slug === "foomake-referrals-pro" ? "Unpublished" : "Draft";
+};
+const syncLabels = { bootstrap: "Deployment snapshot", cli: "Command line", manual: "Manual sync", scheduled: "Scheduled sync" };
 
 const emptyEdition = () => ({
     slug: "",
@@ -115,6 +131,31 @@ function save() {
     <AuthShell :shell="shell" title="IQ Commercial catalog">
         <div class="h-full overflow-y-auto bg-slate-50 px-4 py-5 lg:px-8">
             <div class="mx-auto grid max-w-7xl gap-4 md:grid-cols-[minmax(15rem,1fr)_minmax(0,2fr)]">
+                <section class="rounded-xl border border-slate-200 bg-white p-4 md:col-span-2" aria-labelledby="directory-sync">
+                    <div class="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                            <h2 id="directory-sync" class="font-semibold">WordPress.org synchronization</h2>
+                            <p v-if="synchronization.latest" class="mt-1 text-sm text-slate-600">
+                                {{ syncLabels[synchronization.latest.source] }} · {{ formattedRun(synchronization.latest) }} UTC
+                            </p>
+                            <p v-else class="mt-1 text-sm text-slate-600">Waiting for the first collection.</p>
+                            <p class="mt-1 text-xs text-slate-600">
+                                <template v-if="synchronization.scheduled">
+                                    Latest scheduled run {{ formattedRun(synchronization.scheduled) }} UTC
+                                    · {{ synchronization.scheduled.failures.length ? "some feeds unavailable" : "successful" }}
+                                </template>
+                                <template v-else>No scheduled run has reported yet.</template>
+                            </p>
+                        </div>
+                        <form @submit.prevent="directorySync.post(syncUrl, { preserveScroll: true })">
+                            <button type="submit" :disabled="directorySync.processing"
+                                class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-slate-50 disabled:opacity-50">
+                                {{ directorySync.processing ? "Synchronizing…" : "Sync WordPress.org" }}
+                            </button>
+                        </form>
+                    </div>
+                    <p v-if="directorySync.errors.directory_sync" role="status" class="mt-2 text-sm text-amber-800">{{ directorySync.errors.directory_sync }}</p>
+                </section>
                 <section class="self-start rounded-xl border border-slate-200 bg-white p-4">
                     <div class="flex items-center justify-between gap-3">
                         <h2 class="font-semibold">Products</h2>
@@ -123,9 +164,13 @@ function save() {
                     <p v-if="products.length === 0" class="mt-3 text-sm text-slate-600">No catalog records yet.</p>
                     <ul v-else class="mt-3 divide-y divide-slate-100">
                         <li v-for="record in products" :key="record.id">
-                            <button type="button" :aria-pressed="product?.id === record.id" class="flex w-full justify-between gap-2 rounded px-2 py-2 text-left text-sm hover:bg-blue-50" @click="edit(record)">
-                                <span class="font-semibold">{{ record.name }}</span>
-                                <span class="text-slate-600">{{ record.visibility.replace('_', ' ') }}</span>
+                            <button type="button" :aria-pressed="product?.id === record.id" class="flex w-full items-start gap-3 rounded px-2 py-3 text-left text-sm hover:bg-blue-50" @click="edit(record)">
+                                <img v-if="record.images.length" :src="record.images[0]" alt="" referrerpolicy="no-referrer" class="h-10 w-14 shrink-0 rounded object-cover">
+                                <span class="min-w-0">
+                                    <span class="block font-semibold">{{ record.name }}</span>
+                                    <span class="mt-1 block capitalize text-slate-600">{{ releaseLabel(record) }}</span>
+                                    <span v-if="listingFor(record)?.version" class="block text-xs text-slate-600">WordPress.org version {{ listingFor(record).version }}</span>
+                                </span>
                             </button>
                         </li>
                     </ul>
@@ -185,7 +230,7 @@ function save() {
                         <div class="grid gap-2 sm:grid-cols-2">
                             <label v-for="[field, label] in [['php', 'PHP'], ['wp', 'WordPress'], ['wc', 'WooCommerce'], ['free', 'Free edition']]" :key="field" class="block text-sm">
                                 {{ label }} minimum
-                                <input v-model="edition.compatibility[field]" :required="field !== 'free'" maxlength="32" class="mt-1 block w-full rounded-lg border-slate-300">
+                                <input v-model="edition.compatibility[field]" :required="field === 'php' || field === 'wp'" maxlength="32" class="mt-1 block w-full rounded-lg border-slate-300">
                             </label>
                         </div>
                     </fieldset>

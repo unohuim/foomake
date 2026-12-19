@@ -191,6 +191,8 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         ->name('admin.iq-commercial.analytics');
     Route::get('/admin/iq-commercial/catalog', [IqCatalogController::class, 'publisher'])
         ->name('admin.iq-commercial.catalog');
+    Route::post('/admin/iq-commercial/catalog/sync', [IqCatalogController::class, 'sync'])
+        ->middleware('throttle:3,1,iq-catalog-sync')->name('admin.iq-commercial.catalog.sync');
     Route::post('/admin/iq-commercial/catalog', [IqCatalogController::class, 'store'])
         ->middleware('throttle:12,1')
         ->name('admin.iq-commercial.catalog.store');

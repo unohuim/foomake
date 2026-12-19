@@ -7,6 +7,7 @@ namespace App\Http\Controllers;
 use App\Models\CommercialCatalogProduct;
 use App\Support\Billing\CommercialStripeBilling;
 use App\Support\Inertia\AuthShellPayloadBuilder;
+use App\Support\Inertia\WordPressDirectoryAnalytics;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -85,12 +86,15 @@ final class IqCatalogController extends Controller
     }
 
     /** Show catalog management for the publisher only. */
-    public function publisher(Request $request, AuthShellPayloadBuilder $shell): Response
+    public function publisher(Request $request, AuthShellPayloadBuilder $shell, WordPressDirectoryAnalytics $analytics): Response
     {
         Gate::authorize('commercial-publisher-manage');
 
         return Inertia::render('Iq/Catalog', [
             'shell' => $shell->build($request),
+            'directoryListings' => $analytics->portfolio(),
+            'synchronization' => $analytics->synchronizationStatus(),
+            'syncUrl' => route('admin.iq-commercial.catalog.sync', absolute: false),
             'products' => CommercialCatalogProduct::query()->with('latestPriceDraft')->orderBy('name')->get()->map(
                 static fn (CommercialCatalogProduct $product): array => [
                     ...$product->catalogEntry(),
@@ -102,6 +106,17 @@ final class IqCatalogController extends Controller
             ),
             'storeUrl' => route('admin.iq-commercial.catalog.store', absolute: false),
         ]);
+    }
+
+    /** Let a verified publisher run the same import as the scheduled collector. */
+    public function sync(WordPressDirectoryAnalytics $analytics): RedirectResponse
+    {
+        Gate::authorize('commercial-publisher-manage');
+        $failures = $analytics->collect('manual');
+
+        return redirect()->route('admin.iq-commercial.catalog')->withErrors(
+            $failures === [] ? [] : ['directory_sync' => implode('. ', $failures)],
+        );
     }
 
     /** Create product metadata after publisher authorization and password confirmation. */
@@ -161,7 +176,7 @@ final class IqCatalogController extends Controller
             'editions.*.compatibility' => ['required', 'array:php,wp,wc,free'],
             'editions.*.compatibility.php' => ['required', 'string', 'max:32'],
             'editions.*.compatibility.wp' => ['required', 'string', 'max:32'],
-            'editions.*.compatibility.wc' => ['required', 'string', 'max:32'],
+            'editions.*.compatibility.wc' => ['sometimes', 'required', 'string', 'max:32'],
             'editions.*.compatibility.free' => ['sometimes', 'string', 'max:32'],
             'editions.*.directory_url' => ['sometimes', 'url:https', 'max:2048'],
             'expected_revision' => [$productId === null ? 'prohibited' : 'required', 'integer', 'min:0'],

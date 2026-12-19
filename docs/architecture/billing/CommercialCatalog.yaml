@@ -16,6 +16,8 @@ rules:
   - Only authorized publisher users can edit metadata or draft prices.
   - Product slugs remain stable. Draft and retired products are absent from anonymous results.
   - Directory editions are free and link only to their WordPress.org listings.
+  - Publisher account discovery can add a directly verified public directory edition. It preserves existing visibility, editorial content, prices and private editions.
+  - The deployment snapshot establishes known launch catalog records and dated public evidence. Directory publication does not authorize a premium release or live billing.
   - Draft price books are append-only and must remain absent from public reads.
   - A saved update requires a matching catalog revision while the product row is locked.
   - Volume pricing applies one per-site unit price to all sites. Reject overlapping ranges per currency and interval. Warn when a greater quantity costs less.

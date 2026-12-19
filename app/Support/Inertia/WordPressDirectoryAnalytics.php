@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace App\Support\Inertia;
 
+use App\Models\CommercialCatalogProduct;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 
@@ -20,27 +22,53 @@ final class WordPressDirectoryAnalytics
     private const SEARCH_LIMIT = 24;
 
     /** Return slugs with a failed feed so the scheduled collection can alert operators. */
-    public function collect(): array
+    public function collect(string $source = 'cli'): array
     {
-        $plugins = $this->discover();
-        if ($plugins === null) {
-            return ['WordPress.org publisher discovery'];
+        $lock = Cache::lock('iq-wordpress-directory-sync', 600);
+        if (! $lock->get()) {
+            return ['A directory synchronization is already running'];
         }
 
+        try {
+            return $this->synchronize($source);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /** Reconcile public listing metadata and independently store each available statistics feed. */
+    private function synchronize(string $source): array
+    {
         $now = now('UTC');
+        $plugins = $this->discover();
+        if ($plugins === null) {
+            return $this->finish($source, $now, 0, ['WordPress.org publisher discovery']);
+        }
+
         $failures = [];
+        $verified = 0;
 
         foreach ($plugins as $slug => $name) {
             $metadata = $this->get(self::INFO, [
                 'action' => 'plugin_information',
                 'request' => ['slug' => $slug, 'fields' => [
                     'active_installs' => 1, 'downloaded' => 1, 'ratings' => 1,
-                    'versions' => 1, 'sections' => 0,
+                    'versions' => 1, 'sections' => 0, 'short_description' => 1,
+                    'banners' => 1, 'icons' => 1, 'requires_plugins' => 1,
                 ]],
             ]);
 
+            $owned = ($metadata['slug'] ?? null) === $slug
+                && ($metadata['author_profile'] ?? null) === 'https://profiles.wordpress.org/foomake/';
+            if (! $owned) {
+                $failures[] = "$slug (publisher listing)";
+                continue;
+            }
+
+            $this->reconcileCatalog($slug, $name, $metadata);
+            $verified++;
             $sources = [
-                'listing' => ($metadata['slug'] ?? null) === $slug ? $this->listing($metadata, $name) : null,
+                'listing' => $this->listing($metadata, $name),
                 'totals' => $this->get(self::STATS . 'downloads.php', ['slug' => $slug, 'historical_summary' => 1]),
                 'distribution' => $this->get(self::STATS, ['slug' => $slug]),
                 'search' => $this->search($slug, $name),
@@ -86,7 +114,87 @@ final class WordPressDirectoryAnalytics
             }
         }
 
+        return $this->finish($source, $now, $verified, $failures);
+    }
+
+    /** Report the last recorded import and the last scheduler-origin refresh independently. */
+    public function synchronizationStatus(): array
+    {
+        $runs = DB::table(self::TABLE)->where('plugin_slug', '_publisher');
+        $status = static fn ($row): ?array => $row ? [
+            'at' => Carbon::parse($row->collected_at, 'UTC')->toIso8601String(),
+            ...json_decode($row->payload, true, flags: JSON_THROW_ON_ERROR),
+        ] : null;
+
+        return [
+            'latest' => $status((clone $runs)->orderByDesc('collected_at')->first()),
+            'scheduled' => $status($runs->where('kind', 'sync-scheduled')->orderByDesc('collected_at')->first()),
+        ];
+    }
+
+    /** Keep provenance separate from plugin observations. */
+    private function finish(string $source, Carbon $now, int $plugins, array $failures): array
+    {
+        $this->record('_publisher', 'sync-' . $source, $now->toDateString(), compact('source', 'plugins', 'failures'), $now);
+
         return $failures;
+    }
+
+    /** Import public editions without overwriting curated fields, release visibility or pricing. */
+    private function reconcileCatalog(string $slug, string $name, array $metadata): void
+    {
+        $artwork = array_filter([
+            $metadata['banners']['high'] ?? $metadata['banners']['low'] ?? null,
+            $metadata['icons']['2x'] ?? $metadata['icons']['1x'] ?? null,
+        ], static fn ($url): bool => is_string($url) && str_starts_with($url, "https://ps.w.org/$slug/assets/"));
+        $dependencies = array_values(array_filter(
+            (array) ($metadata['requires_plugins'] ?? []),
+            static fn ($dependency): bool => is_string($dependency) && preg_match('/^[a-z0-9][a-z0-9-]{0,99}$/D', $dependency),
+        ));
+        $edition = [
+            'slug' => $slug,
+            'distribution' => 'directory',
+            'commercial' => false,
+            'dependency_slugs' => $dependencies,
+            'compatibility' => array_filter([
+                'php' => $this->plain($metadata['requires_php'] ?? null),
+                'wp' => $this->plain($metadata['requires'] ?? null),
+            ]),
+            'directory_url' => "https://wordpress.org/plugins/$slug/",
+        ];
+        $product = CommercialCatalogProduct::query()->where('slug', $slug)->first()
+            ?? CommercialCatalogProduct::query()->select(['id', 'editions'])->cursor()
+                ->first(static fn (CommercialCatalogProduct $product): bool => in_array($slug, array_column($product->editions, 'slug'), true))
+            ?? CommercialCatalogProduct::query()->firstOrCreate(['slug' => $slug], [
+            'name' => $name,
+            'description' => $this->plain($metadata['short_description'] ?? null, 4000) ?: $name,
+            'visibility' => 'published',
+            'images' => array_values($artwork),
+            'features' => [],
+            'editions' => [$edition],
+        ]);
+        if ($product->wasRecentlyCreated) {
+            return;
+        }
+
+        DB::transaction(static function () use ($product, $edition, $artwork): void {
+            $current = CommercialCatalogProduct::query()->lockForUpdate()->findOrFail($product->id);
+            $editions = $current->editions;
+            $index = array_search($edition['slug'], array_column($editions, 'slug'), true);
+            if ($index === false) {
+                $editions[] = $edition;
+            } elseif (($editions[$index]['distribution'] ?? null) === 'directory') {
+                $editions[$index]['directory_url'] ??= $edition['directory_url'];
+            }
+            $current->editions = $editions;
+            if ($current->images === [] && $artwork !== []) {
+                $current->images = array_values($artwork);
+            }
+            if ($current->isDirty()) {
+                $current->revision++;
+                $current->save();
+            }
+        }, 3);
     }
 
     /** Return a portfolio with the latest successful observation for each available feed. */
@@ -290,8 +398,8 @@ final class WordPressDirectoryAnalytics
         return $value === false ? null : $value;
     }
 
-    private function plain(mixed $value): ?string
+    private function plain(mixed $value, int $limit = 160): ?string
     {
-        return is_string($value) ? mb_substr(trim(html_entity_decode(strip_tags($value), ENT_QUOTES, 'UTF-8')), 0, 160) : null;
+        return is_string($value) ? mb_substr(trim(html_entity_decode(strip_tags($value), ENT_QUOTES, 'UTF-8')), 0, $limit) : null;
     }
 }
