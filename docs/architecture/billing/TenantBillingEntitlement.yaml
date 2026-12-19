@@ -18,6 +18,7 @@ when_not_to_use:
 rules:
   - A multi-product client handover preserves all source seats during its seven-day invitation window. Only a fully funded, authenticated atomic acceptance changes ownership and releases seats. Each product agreement and its financial history remain independent.
   - Tenant billing entitlement is tenant-wide and applies to all invited users in the tenant.
+  - Super Admin can use MRP in the assigned tenant independently of tenant billing. The role does not grant a subscription, a plugin entitlement, or cross-tenant MRP access.
   - Registration does not start an MRP trial. A verified authorized billing administrator explicitly activates the seven-day MRP trial without payment details. Existing trial and paid access retain their dates.
   - A tenant without MRP access may use IQ. MRP entitlement does not grant a plugin entitlement.
   - Signed Stripe events are accepted within the signature freshness window and deduplicated transactionally. Older events must not overwrite newer subscription state.
@@ -32,6 +33,7 @@ rules:
   - Provider return redirects must not be treated as payment authority; provider-confirmed server updates must own paid subscription access.
   - Billing entitlement must not replace HasTenantScope or Laravel Gate checks.
 public_interface:
+  - TenantBillingEntitlement::allowsMrpFor()
   - TenantBillingEntitlement::hasAccess()
   - TenantBillingEntitlement::isTrialActive()
   - TenantBillingEntitlement::hasActiveSubscription()

@@ -41,7 +41,7 @@ class EnsureTenantBillingAccess
 
         abort_unless($tenant !== null, 403);
 
-        if (app(TenantBillingEntitlement::class)->hasAccess($tenant)) {
+        if (app(TenantBillingEntitlement::class)->allowsMrpFor($user)) {
             return $next($request);
         }
 

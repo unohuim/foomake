@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\Customer;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\Tenant;
@@ -378,6 +379,37 @@ it('does not grant access for past due subscription status', function (): void {
     $this->actingAs($user)
         ->get(route('dashboard'))
         ->assertRedirect(route('admin.index', ['tab' => 'billing']));
+});
+
+it('restores MRP navigation and tenant routes for an unbilled super admin only', function (): void {
+    $owner = ($this->makeUser)(['trial_ends_at' => null]);
+    $owner->roles()->attach(Role::query()->create(['name' => 'super-admin']));
+    $member = User::factory()->for($owner->tenant)->create();
+
+    $this->post('/login', ['email' => $owner->email, 'password' => 'password'])
+        ->assertRedirect('/dashboard');
+    $this->get(route('dashboard'))->assertOk()
+        ->assertInertia(fn (AssertableInertia $page) => $page
+            ->where('shell.navigation.dashboardUrl', '/dashboard')
+            ->where('shell.navigation.groups.0.key', 'dashboard'));
+    $this->get(route('materials.index'))->assertOk();
+    $this->get('/admin/iq-commercial')->assertOk();
+    $this->get('/')->assertInertia(fn (AssertableInertia $page) => $page
+        ->where('authRoutes.dashboardUrl', '/dashboard'));
+    expect(app(TenantBillingEntitlement::class)->hasAccess($owner->tenant))->toBeFalse();
+
+    $this->actingAs($member)->get(route('dashboard'))
+        ->assertRedirect(route('admin.index', ['tab' => 'billing']));
+});
+
+it('scopes an unbilled super admin MRP request to their own tenant', function (): void {
+    $owner = ($this->makeUser)(['trial_ends_at' => null]);
+    $owner->roles()->attach(Role::query()->create(['name' => 'super-admin']));
+    $ownCustomer = Customer::factory()->create(['tenant_id' => $owner->tenant_id]);
+    $otherCustomer = Customer::factory()->create(['tenant_id' => Tenant::factory()->create()->id]);
+
+    $this->actingAs($owner)->get(route('sales.customers.show', $ownCustomer))->assertOk();
+    $this->get(route('sales.customers.show', $otherCustomer))->assertNotFound();
 });
 
 it('allows dashboard access during a temporary billing exemption', function (): void {

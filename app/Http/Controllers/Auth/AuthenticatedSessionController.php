@@ -33,8 +33,7 @@ class AuthenticatedSessionController extends Controller
             );
         }
 
-        $tenant = $user?->tenant;
-        $landing = $tenant && app(TenantBillingEntitlement::class)->hasAccess($tenant)
+        $landing = $user && app(TenantBillingEntitlement::class)->allowsMrpFor($user)
             ? 'dashboard'
             : 'iq.index';
 

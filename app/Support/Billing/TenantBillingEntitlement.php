@@ -3,6 +3,7 @@
 namespace App\Support\Billing;
 
 use App\Models\Tenant;
+use App\Models\User;
 use Illuminate\Support\Carbon;
 
 /**
@@ -10,6 +11,16 @@ use Illuminate\Support\Carbon;
  */
 class TenantBillingEntitlement
 {
+    /**
+     * Determine MRP access for a user within their assigned workspace.
+     */
+    public function allowsMrpFor(User $user): bool
+    {
+        $tenant = $user->tenant;
+
+        return $tenant !== null && ($user->hasRole('super-admin') || $this->hasAccess($tenant));
+    }
+
     /**
      * Determine whether the tenant may access protected application routes.
      */

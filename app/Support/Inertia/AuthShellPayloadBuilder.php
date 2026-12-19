@@ -30,7 +30,7 @@ class AuthShellPayloadBuilder
     {
         $user = $request->user();
 
-        $hasMrp = $user->tenant && $this->billingEntitlement->hasAccess($user->tenant);
+        $hasMrp = $this->billingEntitlement->allowsMrpFor($user);
 
         return [
             'logo' => [

@@ -112,8 +112,7 @@ class InvitedRegisteredUserController extends Controller
 
         Auth::login($user);
 
-        $tenant = $user->tenant;
-        $landing = $tenant && app(TenantBillingEntitlement::class)->hasAccess($tenant) ? 'dashboard' : 'iq.index';
+        $landing = app(TenantBillingEntitlement::class)->allowsMrpFor($user) ? 'dashboard' : 'iq.index';
 
         return redirect(route($landing, absolute: false));
     }

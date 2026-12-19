@@ -19,8 +19,8 @@ final class PublicHomeController extends Controller
      */
     public function __invoke(Request $request, TenantBillingEntitlement $entitlement): Response
     {
-        $tenant = $request->user()?->tenant;
-        $usesIq = $tenant && ! $entitlement->hasAccess($tenant);
+        $user = $request->user();
+        $usesIq = $user?->tenant && ! $entitlement->allowsMrpFor($user);
         $workspaceUrl = route($usesIq ? 'iq.index' : 'dashboard', absolute: false);
 
         return Inertia::render('Home', [
