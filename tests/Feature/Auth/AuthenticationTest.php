@@ -8,6 +8,15 @@ test('login route redirects to the home login drawer', function () {
     $response->assertRedirect('/?auth=login');
 });
 
+test('cached login routes send posts to credential validation', function () {
+    $router = app('router');
+    $router->setCompiledRoutes($router->getRoutes()->compile());
+
+    $this->postJson('/login')
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['email', 'password']);
+});
+
 test('users can authenticate using the login screen', function () {
     $user = User::factory()->create();
 

@@ -16,7 +16,7 @@ Route::middleware('guest')->group(function () {
     Route::post('register', [RegisteredUserController::class, 'store'])
         ->name('register');
 
-    Route::redirect('login', '/?auth=login');
+    Route::get('login', static fn () => redirect('/?auth=login'));
 
     Route::post('login', [AuthenticatedSessionController::class, 'store'])
         ->name('login');
