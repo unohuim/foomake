@@ -1,0 +1,297 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Support\Inertia;
+
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+
+/**
+ * Record public directory observations for the Foomake publisher and read them for the admin workspace.
+ */
+final class WordPressDirectoryAnalytics
+{
+    private const INFO = 'https://api.wordpress.org/plugins/info/1.2/';
+    private const STATS = 'https://api.wordpress.org/stats/plugin/1.0/';
+    private const TABLE = 'iq_wordpress_directory_observations';
+    private const SEARCH_LIMIT = 24;
+
+    /** Return slugs with a failed feed so the scheduled collection can alert operators. */
+    public function collect(): array
+    {
+        $plugins = $this->discover();
+        if ($plugins === null) {
+            return ['WordPress.org publisher discovery'];
+        }
+
+        $now = now('UTC');
+        $failures = [];
+
+        foreach ($plugins as $slug => $name) {
+            $metadata = $this->get(self::INFO, [
+                'action' => 'plugin_information',
+                'request' => ['slug' => $slug, 'fields' => [
+                    'active_installs' => 1, 'downloaded' => 1, 'ratings' => 1,
+                    'versions' => 1, 'sections' => 0,
+                ]],
+            ]);
+
+            $sources = [
+                'listing' => ($metadata['slug'] ?? null) === $slug ? $this->listing($metadata, $name) : null,
+                'totals' => $this->get(self::STATS . 'downloads.php', ['slug' => $slug, 'historical_summary' => 1]),
+                'distribution' => $this->get(self::STATS, ['slug' => $slug]),
+                'search' => $this->search($slug, $name),
+                'daily' => $this->get(self::STATS . 'downloads.php', ['slug' => $slug, 'limit' => 267]),
+            ];
+
+            foreach ($sources as $kind => $data) {
+                if ($data === null || isset($data['error'])) {
+                    $failures[] = "$slug ($kind)";
+                    continue;
+                }
+
+                if ($kind === 'daily') {
+                    foreach ($data as $date => $value) {
+                        $count = $this->count($value);
+                        if (is_string($date) && preg_match('/^\d{4}-\d{2}-\d{2}$/D', $date) && $date <= $now->toDateString()
+                            && checkdate((int) substr($date, 5, 2), (int) substr($date, 8, 2), (int) substr($date, 0, 4))
+                            && $count !== null) {
+                            $this->record($slug, 'downloads', $date, ['count' => $count], $now);
+                        }
+                    }
+                    continue;
+                }
+
+                if ($kind === 'distribution') {
+                    $data = array_filter($data, static fn ($value, $version): bool =>
+                        is_string($version) && preg_match('/^(?:\d+\.\d+(?:\.\d+)?|other)$/D', $version)
+                        && is_numeric($value) && (float) $value >= 0 && (float) $value <= 100, ARRAY_FILTER_USE_BOTH);
+                    $data = array_map('floatval', $data);
+                }
+
+                if ($kind === 'totals') {
+                    $data = array_map($this->count(...), array_intersect_key($data, array_flip([
+                        'today', 'yesterday', 'last_week', 'all_time',
+                    ])));
+                    if ($data === []) {
+                        $failures[] = "$slug ($kind)";
+                        continue;
+                    }
+                }
+
+                $this->record($slug, $kind, $now->toDateString(), $data, $now);
+            }
+        }
+
+        return $failures;
+    }
+
+    /** Return a portfolio with the latest successful observation for each available feed. */
+    public function portfolio(): array
+    {
+        $latest = DB::table(self::TABLE)
+            ->select('plugin_slug', 'kind')
+            ->selectRaw('MAX(observed_on) AS observed_on')
+            ->whereIn('kind', ['listing', 'totals'])
+            ->groupBy('plugin_slug', 'kind');
+
+        $rows = DB::table(self::TABLE . ' as observations')
+            ->joinSub($latest, 'latest', function ($join): void {
+                $join->on('latest.plugin_slug', '=', 'observations.plugin_slug')
+                    ->on('latest.kind', '=', 'observations.kind')
+                    ->on('latest.observed_on', '=', 'observations.observed_on');
+            })->select('observations.*')->orderBy('observations.plugin_slug')->get()->groupBy('plugin_slug');
+
+        return $rows->filter(fn ($feeds): bool => $feeds->contains('kind', 'listing'))->map(function ($feeds, $slug): array {
+            $listing = $feeds->firstWhere('kind', 'listing');
+            $totals = $feeds->firstWhere('kind', 'totals');
+            $listingData = json_decode($listing->payload, true, flags: JSON_THROW_ON_ERROR);
+            $totalData = $totals ? json_decode($totals->payload, true, flags: JSON_THROW_ON_ERROR) : [];
+
+            return [
+                'slug' => $slug,
+                'name' => $listingData['name'],
+                'activeInstalls' => $listingData['activeInstalls'],
+                'downloads' => $totalData['all_time'] ?? null,
+                'downloadsAsOf' => $totals?->observed_on,
+                'version' => $listingData['version'],
+                'listedAsOf' => $listing->observed_on,
+            ];
+        })->values()->all();
+    }
+
+    /** Read trends and historical snapshots for a directory listing already known to the portfolio. */
+    public function detail(string $slug): array
+    {
+        $today = now('UTC')->startOfDay();
+        $rows = DB::table(self::TABLE)->where('plugin_slug', $slug)
+            ->where(function ($query) use ($today): void {
+                $query->whereIn('kind', ['totals', 'distribution', 'search', 'listing'])
+                    ->orWhere(fn ($daily) => $daily->where('kind', 'downloads')
+                        ->where('observed_on', '>=', $today->copy()->subDays(90)->toDateString()));
+            })->orderByDesc('observed_on')->get()->groupBy('kind');
+
+        $latest = [];
+        foreach (['listing', 'totals', 'distribution', 'search'] as $kind) {
+            $row = $rows->get($kind)?->first();
+            if ($row) {
+                $latest[$kind] = [
+                    'date' => $row->observed_on,
+                    'data' => json_decode($row->payload, true, flags: JSON_THROW_ON_ERROR),
+                ];
+            }
+        }
+
+        $daily = $rows->get('downloads', collect())->mapWithKeys(fn ($row): array => [
+            $row->observed_on => json_decode($row->payload, true, flags: JSON_THROW_ON_ERROR)['count'],
+        ])->sortKeys();
+        $releaseHistory = [];
+        foreach ($rows->get('listing', collect())->reverse() as $row) {
+            $listing = json_decode($row->payload, true, flags: JSON_THROW_ON_ERROR);
+            foreach (array_reverse($listing['versions']) as $version) {
+                $releaseHistory[$version] ??= ['version' => $version, 'firstSeen' => $row->observed_on];
+            }
+        }
+
+        return [
+            ...$latest,
+            'daily' => $daily->map(fn (int $count, string $date): array => compact('date', 'count'))->values()->all(),
+            'recent' => $this->completeWeek($daily->all(), $today->copy()->subDays(7)),
+            'previous' => $this->completeWeek($daily->all(), $today->copy()->subDays(14)),
+            'releases' => array_reverse(array_values($releaseHistory)),
+        ];
+    }
+
+    /** Query the publisher account rather than inferring directory listings from the local catalog. */
+    private function discover(): ?array
+    {
+        $plugins = [];
+
+        for ($page = 1, $pages = 1; $page <= $pages; $page++) {
+            $data = $this->get(self::INFO, ['action' => 'query_plugins', 'request' => [
+                'author' => 'foomake', 'page' => $page, 'per_page' => 50, 'locale' => 'en_US',
+            ]]);
+            $pages = $this->count($data['info']['pages'] ?? null);
+            if (! is_array($data['plugins'] ?? null) || $pages === null || $pages > 100) {
+                return null;
+            }
+
+            foreach ($data['plugins'] as $plugin) {
+                $slug = $plugin['slug'] ?? null;
+                if (is_string($slug) && preg_match('/^[a-z0-9][a-z0-9-]{0,99}$/D', $slug)) {
+                    $plugins[$slug] = $this->plain($plugin['name'] ?? null) ?: $slug;
+                }
+            }
+        }
+
+        return $plugins;
+    }
+
+    /** Use stable numeric and plain-text fields from the public plugin API. */
+    private function listing(array $source, string $name): array
+    {
+        $versions = array_filter(array_keys(is_array($source['versions'] ?? null) ? $source['versions'] : []),
+            static fn ($version): bool => is_string($version) && preg_match('/^\d[\w.+-]{0,39}$/D', $version));
+        usort($versions, static fn ($a, $b): int => version_compare($b, $a));
+
+        return [
+            'name' => $name,
+            'version' => $this->plain($source['version'] ?? null),
+            'updated' => $this->plain($source['last_updated'] ?? null),
+            'activeInstalls' => $this->count($source['active_installs'] ?? null),
+            'downloadsFromInfo' => $this->count($source['downloaded'] ?? null),
+            'ratingPercent' => $this->count($source['rating'] ?? null),
+            'ratingCount' => $this->count($source['num_ratings'] ?? null),
+            'ratings' => array_map(fn (int $stars): array => [
+                'stars' => $stars, 'count' => $this->count($source['ratings'][$stars] ?? null),
+            ], range(5, 1)),
+            'supportThreads' => $this->count($source['support_threads'] ?? null),
+            'supportResolved' => $this->count($source['support_threads_resolved'] ?? null),
+            'versions' => $versions,
+        ];
+    }
+
+    /** Observe documented installer-search ordering in one fixed locale. */
+    private function search(string $slug, string $name): ?array
+    {
+        $terms = array_unique([$name, ...($slug === 'foomake-referrals' ? ['woocommerce referral program'] : [])]);
+        $observations = [];
+
+        foreach ($terms as $term) {
+            $data = $this->get(self::INFO, ['action' => 'query_plugins', 'request' => [
+                'search' => $term, 'per_page' => self::SEARCH_LIMIT, 'page' => 1, 'locale' => 'en_US',
+            ]]);
+            $matches = $data['plugins'] ?? null;
+            if (! is_array($matches) || ! array_is_list($matches)) {
+                return null;
+            }
+
+            $index = array_search($slug, array_column($matches, 'slug'), true);
+            $observations[] = [
+                'term' => $term,
+                'position' => $index === false ? null : $index + 1,
+                'limit' => self::SEARCH_LIMIT,
+                'locale' => 'en_US',
+            ];
+        }
+
+        return $observations;
+    }
+
+    /** Repeated runs record the same source day without duplicating it. */
+    private function record(string $slug, string $kind, string $date, array $payload, Carbon $now): void
+    {
+        DB::table(self::TABLE)->upsert([[
+            'plugin_slug' => $slug,
+            'kind' => $kind,
+            'observed_on' => $date,
+            'payload' => json_encode($payload, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE),
+            'collected_at' => $now,
+        ]], ['plugin_slug', 'kind', 'observed_on'], ['payload', 'collected_at']);
+    }
+
+    /** A missing day cannot be counted as zero in growth comparisons. */
+    private function completeWeek(array $days, Carbon $start): ?int
+    {
+        $total = 0;
+
+        for ($offset = 0; $offset < 7; $offset++) {
+            $date = $start->copy()->addDays($offset)->toDateString();
+            if (! array_key_exists($date, $days)) {
+                return null;
+            }
+            $total += $days[$date];
+        }
+
+        return $total;
+    }
+
+    /** Treat timeouts, malformed responses and provider errors as unavailable data. */
+    private function get(string $url, array $query): ?array
+    {
+        try {
+            $response = Http::acceptJson()->withoutRedirecting()->connectTimeout(3)->timeout(6)->get($url, $query);
+            $data = $response->successful() ? $response->json() : null;
+
+            return is_array($data) ? $data : null;
+        } catch (ConnectionException) {
+            return null;
+        }
+    }
+
+    private function count(mixed $value): ?int
+    {
+        $value = (is_int($value) || is_string($value))
+            ? filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]) : false;
+
+        return $value === false ? null : $value;
+    }
+
+    private function plain(mixed $value): ?string
+    {
+        return is_string($value) ? mb_substr(trim(html_entity_decode(strip_tags($value), ENT_QUOTES, 'UTF-8')), 0, 160) : null;
+    }
+}

@@ -8,6 +8,7 @@ import PublisherSupport from "./PublisherSupport.vue";
 defineProps({
     shell: { type: Object, required: true },
     catalogUrl: { type: String, required: true },
+    analyticsUrl: { type: String, required: true },
     catalogProducts: { type: Array, required: true },
     releasesUrl: { type: String, required: true },
     candidateUrl: { type: String, required: true },
@@ -25,12 +26,13 @@ defineProps({
     <AuthShell :shell="shell" title="IQ Commercial" :show-header="false">
         <div class="h-full overflow-y-auto bg-slate-50">
             <div class="mx-auto max-w-7xl px-4 py-5 lg:px-8">
-                <header class="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4">
+                <header class="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-4">
                     <span class="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#001f3f] text-xl font-bold text-white" aria-hidden="true">IQ</span>
                     <div>
                         <h1 class="text-xl font-bold">IQ Commercial</h1>
                         <p class="mt-1 text-sm text-slate-600">Publisher workspace</p>
                     </div>
+                    <Link :href="analyticsUrl" class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 sm:ml-auto">View analytics</Link>
                 </header>
 
                 <div class="mt-4 grid gap-4 md:grid-cols-2">

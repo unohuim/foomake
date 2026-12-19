@@ -188,7 +188,7 @@ if (app(EmailVerificationGracePeriod::class)->isActive($user)) {
 - `app/Models/Tenant.php`
 
 **Purpose:**
-Gate MRP access by tenant platform billing state independently from user roles and domain permissions. Registration does not start the optional trial. Tenant IQ remains independent of MRP access. Multi-product client handover moves all paid allocations in one transaction under the accepted invitation policy.
+Gate ordinary MRP access by tenant billing state. Super Admin retains MRP access in the assigned tenant independently of billing. Registration does not start the optional trial. Tenant IQ remains independent of MRP access. Multi-product client handover moves all paid allocations in one transaction under the accepted invitation policy.
 
 **When to Use:**
 Checking whether a tenant may access protected application routes, rendering tenant billing status, or applying provider-confirmed subscription state.
@@ -4747,3 +4747,7 @@ it('creates a material', function () {
 ```
 
 ---
+
+### WordPress Directory Observations
+
+Verified publisher reporting for sourced WordPress.org metrics. Retains dated directory observations separately from first-party consent-based telemetry. [Canonical rules](architecture/analytics/WordPressDirectoryObservations.yaml)

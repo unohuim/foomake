@@ -299,6 +299,12 @@ class AuthShellPayloadBuilder
                         'active' => $request->routeIs('admin.iq-commercial.catalog*'),
                         'enabled' => true,
                     ],
+                    [
+                        'label' => 'Analytics',
+                        'url' => route('admin.iq-commercial.analytics', absolute: false),
+                        'active' => $request->routeIs('admin.iq-commercial.analytics'),
+                        'enabled' => true,
+                    ],
                 ],
             ];
         }

@@ -6,6 +6,7 @@ namespace App\Http\Controllers;
 
 use App\Models\CommercialCatalogProduct;
 use App\Support\Inertia\AuthShellPayloadBuilder;
+use App\Support\Inertia\WordPressDirectoryAnalytics;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -50,6 +51,7 @@ final class IqWorkspaceController extends Controller
         return Inertia::render('Iq/Commercial', [
             'shell' => $shell->build($request),
             'catalogUrl' => route('admin.iq-commercial.catalog', absolute: false),
+            'analyticsUrl' => route('admin.iq-commercial.analytics', absolute: false),
             'releasesUrl' => route('admin.iq-commercial.releases', absolute: false),
             'candidateUrl' => route('admin.iq-commercial.release-candidates', ['productId' => 'foomake-referrals'], false),
             'forceUpdatesUrl' => route('admin.iq-commercial.force-updates', absolute: false),
@@ -60,6 +62,25 @@ final class IqWorkspaceController extends Controller
                 && config('services.iq.allow_release_publication') === true,
             'catalogProducts' => CommercialCatalogProduct::query()->orderBy('name')->limit(5)
                 ->get(['slug', 'name', 'visibility']),
+        ]);
+    }
+
+    /** Render retained WordPress.org observations for a verified publisher. */
+    public function analytics(Request $request, AuthShellPayloadBuilder $shell, WordPressDirectoryAnalytics $analytics): Response
+    {
+        Gate::authorize('commercial-publisher-manage');
+        $plugins = $analytics->portfolio();
+        $slug = $request->query('plugin');
+        $plugin = is_string($slug) ? collect($plugins)->firstWhere('slug', $slug) : null;
+        abort_if($slug !== null && $plugin === null, 404);
+
+        return Inertia::render('Iq/Analytics', [
+            'shell' => $shell->build($request),
+            'overviewUrl' => route('admin.iq-commercial.index', absolute: false),
+            'analyticsUrl' => route('admin.iq-commercial.analytics', absolute: false),
+            'plugins' => $plugins,
+            'selected' => $plugin,
+            'metrics' => $plugin ? $analytics->detail($slug) : null,
         ]);
     }
 }

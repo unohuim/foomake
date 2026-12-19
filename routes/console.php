@@ -11,6 +11,7 @@ use App\Http\Controllers\IqSupportUploadController;
 use App\Models\GoogleSearchConsoleConnection;
 use App\Support\Billing\CommercialStripeBilling;
 use App\Support\Billing\StripeBillingService;
+use App\Support\Inertia\WordPressDirectoryAnalytics;
 use App\Services\GoogleSearchConsoleReportService;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
@@ -35,6 +36,21 @@ Artisan::command('iq:prune-human-authorization', function (): void {
 })->purpose('Remove expired IQ human bootstrap records.');
 
 Schedule::command('iq:prune-human-authorization')->hourly()->withoutOverlapping();
+
+Artisan::command('iq:collect-wordpress-stats', function (WordPressDirectoryAnalytics $analytics): int {
+    $failures = $analytics->collect();
+    foreach ($failures as $failure) {
+        $this->warn('Unavailable directory feed for ' . $failure);
+    }
+
+    if ($failures === []) {
+        $this->info('WordPress.org observations saved.');
+    }
+
+    return $failures === [] ? 0 : 1;
+})->purpose('Collect public Foomake plugin statistics from WordPress.org.');
+
+Schedule::command('iq:collect-wordpress-stats')->dailyAt('03:20')->timezone('UTC')->withoutOverlapping();
 
 if (app()->environment(['local', 'testing'])) {
     Schedule::call(IqSupportUploadController::scanQuarantine(...))

@@ -187,6 +187,8 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         ->whereIn('purpose', ['entitlement', 'release'])->middleware('throttle:12,1');
     Route::get('/admin/iq-commercial', [IqWorkspaceController::class, 'publisher'])
         ->name('admin.iq-commercial.index');
+    Route::get('/admin/iq-commercial/analytics', [IqWorkspaceController::class, 'analytics'])
+        ->name('admin.iq-commercial.analytics');
     Route::get('/admin/iq-commercial/catalog', [IqCatalogController::class, 'publisher'])
         ->name('admin.iq-commercial.catalog');
     Route::post('/admin/iq-commercial/catalog', [IqCatalogController::class, 'store'])
