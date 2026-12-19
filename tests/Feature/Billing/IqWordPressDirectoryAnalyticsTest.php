@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Models\Role;
 use App\Models\User;
 use App\Support\Inertia\WordPressDirectoryAnalytics;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -29,6 +30,16 @@ it('limits the portfolio and plugin detail to verified super admins', function (
         ->component('Iq/Analytics')->where('plugins', [])->where('metrics', null));
     $this->get($path . '?plugin=unknown')->assertNotFound();
     Http::assertNothingSent();
+});
+
+it('allows the first scheduled collection before the daily run and rate limits bootstrap retries', function (): void {
+    $job = collect(app(Schedule::class)->events())->first(fn ($task) => str_contains($task->command, 'iq:collect-wordpress-stats'));
+
+    expect($job->filtersPass(app()))->toBeTrue()
+        ->and($job->filtersPass(app()))->toBeFalse();
+
+    $this->travelTo(now('UTC')->setTime(3, 20));
+    expect($job->filtersPass(app()))->toBeTrue();
 });
 
 it('retains daily and cumulative downloads independently and leaves missing metrics unavailable', function (): void {

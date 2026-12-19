@@ -15,6 +15,7 @@ use App\Support\Inertia\WordPressDirectoryAnalytics;
 use App\Services\GoogleSearchConsoleReportService;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schedule;
@@ -50,7 +51,13 @@ Artisan::command('iq:collect-wordpress-stats', function (WordPressDirectoryAnaly
     return $failures === [] ? 0 : 1;
 })->purpose('Collect public Foomake plugin statistics from WordPress.org.');
 
-Schedule::command('iq:collect-wordpress-stats')->dailyAt('03:20')->timezone('UTC')->withoutOverlapping();
+Schedule::command('iq:collect-wordpress-stats')
+    ->everyFiveMinutes()
+    ->timezone('UTC')
+    ->withoutOverlapping()
+    ->when(fn (): bool => now('UTC')->format('H:i') === '03:20'
+        || (! DB::table('iq_wordpress_directory_observations')->where('kind', 'listing')->exists()
+            && Cache::add('iq-wordpress-directory-bootstrap', true, now()->addHour())));
 
 if (app()->environment(['local', 'testing'])) {
     Schedule::call(IqSupportUploadController::scanQuarantine(...))
