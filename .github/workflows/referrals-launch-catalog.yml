@@ -12,6 +12,7 @@ on:
           - prepare
           - readiness
           - prepare-billing
+          - protect-default-portal
 
 permissions: {}
 

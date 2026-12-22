@@ -198,3 +198,31 @@ it('prepares a restricted portal and extends the existing MRP webhook allowlist 
     Http::assertNotSent(fn ($request) => $request->method() === 'POST'
         && ! str_contains($request->url(), 'billing_portal/configurations') && ! str_contains($request->url(), 'webhook_endpoints/'));
 });
+
+it('disables Referrals cancellation on an unexpectedly default portal without replacing it', function (): void {
+    app()->instance('env', 'production');
+    config([
+        'services.stripe.secret' => 'sk_live_fixture',
+        'services.stripe.subscription_price_id' => 'price_MrpFixture',
+    ]);
+    $portal = [
+        'id' => 'bpc_Fixture', 'livemode' => true, 'is_default' => true,
+        'metadata' => ['foomake_catalog' => 'foomake_referrals_pro'],
+        'features' => [
+            'subscription_cancel' => ['enabled' => true], 'subscription_update' => ['enabled' => false],
+            'payment_method_update' => ['enabled' => true], 'invoice_history' => ['enabled' => true],
+        ],
+    ];
+    $updated = $portal;
+    $updated['features']['subscription_cancel']['enabled'] = false;
+    Http::preventStrayRequests();
+    Http::fake([
+        'api.stripe.com/v1/account' => Http::response(['object' => 'account', 'id' => 'acct_Fixture']),
+        'api.stripe.com/v1/prices/price_MrpFixture' => Http::response(['id' => 'price_MrpFixture', 'livemode' => true, 'type' => 'recurring']),
+        'api.stripe.com/v1/billing_portal/configurations?*' => Http::response(['data' => [$portal], 'has_more' => false]),
+        'api.stripe.com/v1/billing_portal/configurations/bpc_Fixture' => Http::response($updated),
+    ]);
+    expect(app(ReferralsProLaunchCatalog::class)->protectDefaultPortal()['default_portal_cancellation_enabled'])->toBeFalse();
+    Http::assertSent(fn ($request) => $request->method() === 'POST' && str_ends_with($request->url(), 'bpc_Fixture')
+        && $request->data() === ['features' => ['subscription_cancel' => ['enabled' => 'false']]]);
+});

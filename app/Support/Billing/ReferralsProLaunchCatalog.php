@@ -150,6 +150,36 @@ final class ReferralsProLaunchCatalog
         ];
     }
 
+    /** Remove Referrals cancellation behavior if Stripe assigned its portal as the account default. */
+    public function protectDefaultPortal(): array
+    {
+        $stripe = $this->stripe();
+        $seller = $this->verifiedSeller($stripe);
+        $row = $this->record($this->manifest());
+        $portals = $this->portalRegistry($stripe);
+        $portal = count($portals ?? []) === 1 ? $portals[0] : null;
+        $id = $portal['id'] ?? null;
+        if (($row->seller_id !== null && $row->seller_id !== $seller['id']) || ! is_string($id)
+            || ! preg_match('/^bpc_[A-Za-z0-9]+$/D', $id) || ($portal['livemode'] ?? null) !== true
+            || ($portal['is_default'] ?? null) !== true) {
+            throw new DomainException('The Referrals configuration is not the uniquely verified account default.');
+        }
+        if (data_get($portal, 'features.subscription_cancel.enabled') !== false) {
+            $updated = $stripe->post('billing_portal/configurations/' . $id, [
+                'features' => ['subscription_cancel' => ['enabled' => 'false']],
+            ]);
+            if (! $updated->successful() || $updated->json('id') !== $id || $updated->json('is_default') !== true
+                || $updated->json('features.subscription_cancel.enabled') !== false
+                || $updated->json('features.payment_method_update.enabled') !== data_get($portal, 'features.payment_method_update.enabled')
+                || $updated->json('features.invoice_history.enabled') !== data_get($portal, 'features.invoice_history.enabled')
+                || $updated->json('features.subscription_update.enabled') !== data_get($portal, 'features.subscription_update.enabled')) {
+                throw new DomainException('Stripe did not verify the default portal mitigation.');
+            }
+        }
+
+        return ['seller_account_suffix' => substr($seller['id'], -6), 'default_portal_cancellation_enabled' => false];
+    }
+
     /** Keep the account's pre-existing default configuration reserved for its existing consumers. */
     private function preparePortal(PendingRequest $stripe): string
     {
