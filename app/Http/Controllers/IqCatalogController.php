@@ -98,6 +98,9 @@ final class IqCatalogController extends Controller
             'syncUrl' => route('admin.iq-commercial.catalog.sync', absolute: false),
             'selectedProductSlug' => is_string($selected) ? $selected : '',
             'sandboxPriceMode' => app()->environment(['local', 'testing']),
+            'referralsProSource' => json_decode(file_get_contents(database_path('data/referrals-pro-catalog-source.json')), true, flags: JSON_THROW_ON_ERROR),
+            'referralsProReleases' => DB::table('iq_publisher_releases')->whereIn('product_id', ['foomake-referrals', 'foomake-referrals-pro'])
+                ->orderByDesc('uploaded_at')->limit(10)->get(['version', 'status', 'released_at']),
             'products' => CommercialCatalogProduct::query()->with('latestPriceDraft')->orderBy('name')->get()->map(
                 static fn (CommercialCatalogProduct $product): array => [
                     ...$product->catalogEntry(),
@@ -112,12 +115,19 @@ final class IqCatalogController extends Controller
     }
 
     /** Let a verified publisher run the same import as the scheduled collector. */
-    public function sync(WordPressDirectoryAnalytics $analytics): RedirectResponse
+    public function sync(Request $request, WordPressDirectoryAnalytics $analytics): RedirectResponse
     {
         Gate::authorize('commercial-publisher-manage');
+        $target = $request->validate([
+            'return_to' => ['sometimes', Rule::in(['analytics'])],
+            'plugin' => ['sometimes', 'nullable', 'string', 'regex:/^[a-z0-9][a-z0-9-]{0,99}$/D'],
+        ]);
         $failures = $analytics->collect('manual');
 
-        return redirect()->route('admin.iq-commercial.catalog')->withErrors(
+        $analyticsView = ($target['return_to'] ?? null) === 'analytics';
+
+        return redirect()->route($analyticsView ? 'admin.iq-commercial.analytics' : 'admin.iq-commercial.catalog',
+            $analyticsView ? array_filter(['plugin' => $target['plugin'] ?? null]) : [])->withErrors(
             $failures === [] ? [] : ['directory_sync' => implode('. ', $failures)],
         );
     }
@@ -134,12 +144,21 @@ final class IqCatalogController extends Controller
 
         $source = $trigger === 'schedule' ? 'github-scheduled' : 'github-manual';
         $failures = $analytics->collect($source);
+        $observations = array_map(static function (array $plugin) use ($analytics): array {
+            $detail = $analytics->detail($plugin['slug']);
+            $terms = $detail['search']['data'] ?? [];
 
+            return [
+                ...$plugin, 'reportedDays' => count($detail['daily']),
+                'observedKeywords' => count($terms),
+                'deepestSearchSample' => max([0, ...array_column($terms, 'limit')]),
+            ];
+        }, $analytics->portfolio());
         return response()->json([
             'source' => $source,
             'failures' => $failures,
             'status' => $analytics->synchronizationStatus(),
-            'observations' => $analytics->portfolio(),
+            'observations' => $observations,
         ], $failures === [] ? 200 : 503);
     }
 

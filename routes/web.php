@@ -194,6 +194,13 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         ->name('admin.iq-commercial.index');
     Route::get('/admin/iq-commercial/analytics', [IqWorkspaceController::class, 'analytics'])
         ->name('admin.iq-commercial.analytics');
+    Route::put('/admin/iq-commercial/analytics/{plugin}/keywords', [IqWorkspaceController::class, 'saveKeywords'])
+        ->where('plugin', '[a-z0-9][a-z0-9-]{0,99}')->middleware('throttle:8,1,iq-directory-keywords')
+        ->name('admin.iq-commercial.analytics.keywords');
+    Route::get('/admin/iq-commercial/installations', [IqWorkspaceController::class, 'installations'])
+        ->name('admin.iq-commercial.installations');
+    Route::get('/admin/iq-commercial/installations/{site}', [IqWorkspaceController::class, 'installationDetail'])
+        ->whereUuid('site')->name('admin.iq-commercial.installations.show');
     Route::get('/admin/iq-commercial/catalog', [IqCatalogController::class, 'publisher'])
         ->name('admin.iq-commercial.catalog');
     Route::post('/admin/iq-commercial/catalog/sync', [IqCatalogController::class, 'sync'])

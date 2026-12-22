@@ -1,0 +1,29 @@
+{
+  "version": "0.12.3",
+  "status": "development",
+  "description": "Premium WooCommerce referral operations, including scheduled programs, flexible incentives, storefront controls and reporting.",
+  "features": [
+    "Run multiple referral programs and schedule program changes",
+    "Configure tiered rewards, merchandise rewards and shipping incentives",
+    "Set program funding limits and approve conditional awards",
+    "Customize invitation copy and the program’s account experience",
+    "Compare consented reward experiments and reconciled costs",
+    "Review acquisition cost and ROI from recorded outcomes"
+  ],
+  "images": [
+    "https://ps.w.org/foomake-referrals/assets/banner-1544x500.png?rev=3874239",
+    "https://ps.w.org/foomake-referrals/assets/icon-256x256.png?rev=3874239"
+  ],
+  "compatibility": {
+    "php": "7.4",
+    "wp": "7.1",
+    "wc": "11.3",
+    "free": "0.30.1"
+  },
+  "dependencies": [
+    "foomake-referrals",
+    "foomake-iq"
+  ],
+  "iqMinimum": "0.1.0",
+  "rotatingKeysIqMinimum": "0.1.6"
+}

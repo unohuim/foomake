@@ -55,8 +55,14 @@ it('allows the first scheduled collection before the daily run and rate limits b
     expect($job->filtersPass(app()))->toBeTrue()
         ->and($job->filtersPass(app()))->toBeFalse();
 
-    $this->travelTo(now('UTC')->setTime(3, 20));
+    $this->travelTo(now('UTC')->setTime(4, 20));
     expect($job->filtersPass(app()))->toBeTrue();
+    DB::table('iq_wordpress_directory_observations')->insert([
+        'plugin_slug' => '_publisher', 'kind' => 'sync-github-scheduled', 'observed_on' => now('UTC')->toDateString(),
+        'payload' => json_encode(['source' => 'github-scheduled', 'plugins' => 1, 'failures' => []], JSON_THROW_ON_ERROR),
+        'collected_at' => now('UTC'),
+    ]);
+    expect($job->filtersPass(app()))->toBeFalse();
 });
 
 it('retains daily and cumulative downloads independently and leaves missing metrics unavailable', function (): void {
@@ -129,6 +135,14 @@ it('retains daily and cumulative downloads independently and leaves missing metr
             ->where('metrics.search.data.0.position', 2)
             ->has('metrics.releases', 2));
 
+    $this->put('/admin/iq-commercial/analytics/' . $slug . '/keywords', [
+        'keywords' => "WooCommerce referral plugin\nwoocommerce REFERRAL plugin\nFoomake Referrals",
+    ])->assertRedirect();
+    $this->get('/admin/iq-commercial/analytics?plugin=' . $slug)
+        ->assertInertia(fn (AssertableInertia $page) => $page->where('metrics.keywordTerms', [
+            'WooCommerce referral plugin', 'Foomake Referrals',
+        ]));
+
     $this->travel(1)->day();
     $rejectTotals = true;
     $this->artisan('iq:collect-wordpress-stats')->assertExitCode(1);
@@ -138,4 +152,34 @@ it('retains daily and cumulative downloads independently and leaves missing metr
     $rejectFeed = true;
     $this->artisan('iq:collect-wordpress-stats')->assertExitCode(1);
     expect(app(WordPressDirectoryAnalytics::class)->portfolio()[0]['downloads'])->toBe(141);
+});
+
+it('records a match beyond the first 100 directory search results', function (): void {
+    $slug = 'foomake-referrals';
+    Http::fake(function (Request $request) use ($slug) {
+        parse_str(parse_url($request->url(), PHP_URL_QUERY) ?? '', $args);
+        $input = $args['request'] ?? [];
+        if (isset($input['search'])) {
+            expect((int) $input['per_page'])->toBe(100);
+            $matches = array_map(static fn ($i) => ['slug' => 'sample-' . $i], range(1, 100));
+            if ((int) $input['page'] === 2) {
+                $matches[16]['slug'] = $slug;
+            }
+
+            return Http::response(['info' => ['pages' => 3], 'plugins' => $matches]);
+        }
+        if (isset($input['author'])) {
+            return Http::response(['info' => ['pages' => 1], 'plugins' => [['slug' => $slug, 'name' => 'Foomake Referrals']]]);
+        }
+        if (isset($input['slug'])) {
+            return Http::response(['slug' => $slug, 'author_profile' => 'https://profiles.wordpress.org/foomake/']);
+        }
+
+        return Http::response(isset($args['historical_summary']) ? ['all_time' => '191'] : []);
+    });
+    $collector = app(WordPressDirectoryAnalytics::class);
+    $collector->replaceKeywords($slug, ['WooCommerce referral plugin'], User::factory()->create()->id);
+    expect($collector->collect())->toBe([])
+        ->and($collector->detail($slug)['search']['data'][0]['position'])->toBe(117)
+        ->and($collector->detail($slug)['search']['data'][0]['limit'])->toBe(200);
 });

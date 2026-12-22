@@ -19,7 +19,9 @@ final class WordPressDirectoryAnalytics
     private const INFO = 'https://api.wordpress.org/plugins/info/1.2/';
     private const STATS = 'https://api.wordpress.org/stats/plugin/1.0/';
     private const TABLE = 'iq_wordpress_directory_observations';
-    private const SEARCH_LIMIT = 24;
+    private const SEARCH_PAGE_SIZE = 100;
+    private const SEARCH_PAGES = 2;
+    private bool $rateLimited = false;
 
     /** Return slugs with a failed feed so the scheduled collection can alert operators. */
     public function collect(string $source = 'cli'): array
@@ -39,6 +41,7 @@ final class WordPressDirectoryAnalytics
     /** Reconcile public listing metadata and independently store each available statistics feed. */
     private function synchronize(string $source): array
     {
+        $this->rateLimited = false;
         $now = now('UTC');
         $plugins = $this->discover();
         if ($plugins === null) {
@@ -271,6 +274,18 @@ final class WordPressDirectoryAnalytics
                 $releaseHistory[$version] ??= ['version' => $version, 'firstSeen' => $row->observed_on];
             }
         }
+        $keywordHistory = [];
+        $cutoff = $today->copy()->subDays(90)->toDateString();
+        foreach ($rows->get('search', collect())->reverse() as $row) {
+            if ($row->observed_on < $cutoff) {
+                continue;
+            }
+            foreach (json_decode($row->payload, true, flags: JSON_THROW_ON_ERROR) as $observation) {
+                $keywordHistory[mb_strtolower($observation['term'])][] = [
+                    'date' => $row->observed_on, 'position' => $observation['position'], 'limit' => $observation['limit'],
+                ];
+            }
+        }
 
         return [
             ...$latest,
@@ -278,7 +293,31 @@ final class WordPressDirectoryAnalytics
             'recent' => $this->completeWeek($daily->all(), $today->copy()->subDays(7)),
             'previous' => $this->completeWeek($daily->all(), $today->copy()->subDays(14)),
             'releases' => array_reverse(array_values($releaseHistory)),
+            'keywordTerms' => $this->keywordTerms($slug, $latest['listing']['data']['name'] ?? $slug),
+            'keywordHistory' => count($keywordHistory) ? $keywordHistory : (object) [],
         ];
+    }
+
+    /** Save the owner's explicit selection without deleting observations for removed terms. */
+    public function replaceKeywords(string $slug, array $terms, int $actor): void
+    {
+        DB::table('iq_wordpress_keyword_sets')->upsert([[
+            'plugin_slug' => $slug, 'terms' => json_encode($terms, JSON_THROW_ON_ERROR),
+            'updated_by' => $actor, 'updated_at' => now('UTC'),
+        ]], ['plugin_slug'], ['terms', 'updated_by', 'updated_at']);
+    }
+
+    /** Use previously researched phrases or the plugin name for a newly discovered listing. */
+    private function keywordTerms(string $slug, string $name): array
+    {
+        $saved = DB::table('iq_wordpress_keyword_sets')->where('plugin_slug', $slug)->value('terms');
+        if ($saved !== null) {
+            return json_decode($saved, true, flags: JSON_THROW_ON_ERROR);
+        }
+
+        $defaults = json_decode(file_get_contents(database_path('data/foomake-directory-keywords.json')), true, flags: JSON_THROW_ON_ERROR);
+
+        return $defaults[$slug] ?? [$name];
     }
 
     /** Query the publisher account rather than inferring directory listings from the local catalog. */
@@ -333,23 +372,38 @@ final class WordPressDirectoryAnalytics
     /** Observe documented installer-search ordering in one fixed locale. */
     private function search(string $slug, string $name): ?array
     {
-        $terms = array_unique([$name, ...($slug === 'foomake-referrals' ? ['woocommerce referral program'] : [])]);
         $observations = [];
 
-        foreach ($terms as $term) {
-            $data = $this->get(self::INFO, ['action' => 'query_plugins', 'request' => [
-                'search' => $term, 'per_page' => self::SEARCH_LIMIT, 'page' => 1, 'locale' => 'en_US',
-            ]]);
-            $matches = $data['plugins'] ?? null;
-            if (! is_array($matches) || ! array_is_list($matches)) {
-                return null;
+        foreach ($this->keywordTerms($slug, $name) as $term) {
+            $position = null;
+            $examined = 0;
+            for ($page = 1; $page <= self::SEARCH_PAGES; $page++) {
+                if (! app()->environment('testing') && ! $this->rateLimited) {
+                    usleep(150000);
+                }
+                $data = $this->get(self::INFO, ['action' => 'query_plugins', 'request' => [
+                    'search' => $term, 'per_page' => self::SEARCH_PAGE_SIZE, 'page' => $page, 'locale' => 'en_US',
+                    'fields' => ['description' => 0, 'sections' => 0, 'icons' => 0, 'banners' => 0],
+                ]]);
+                $matches = $data['plugins'] ?? null;
+                if (! is_array($matches) || ! array_is_list($matches)) {
+                    return null;
+                }
+                $slugs = array_map(static fn ($item): ?string => is_string($item['slug'] ?? null) ? $item['slug'] : null, $matches);
+                $index = array_search($slug, $slugs, true);
+                if ($position === null && $index !== false) {
+                    $position = $examined + $index + 1;
+                }
+                $examined += count($matches);
+                if ($page >= ($this->count($data['info']['pages'] ?? null) ?? 1) || $matches === []) {
+                    break;
+                }
             }
 
-            $index = array_search($slug, array_column($matches, 'slug'), true);
             $observations[] = [
                 'term' => $term,
-                'position' => $index === false ? null : $index + 1,
-                'limit' => self::SEARCH_LIMIT,
+                'position' => $position,
+                'limit' => $examined,
                 'locale' => 'en_US',
             ];
         }
@@ -388,8 +442,13 @@ final class WordPressDirectoryAnalytics
     /** Treat timeouts, malformed responses and provider errors as unavailable data. */
     private function get(string $url, array $query): ?array
     {
+        if ($this->rateLimited) {
+            return null;
+        }
+
         try {
             $response = Http::acceptJson()->withoutRedirecting()->connectTimeout(3)->timeout(6)->get($url, $query);
+            $this->rateLimited = $response->status() === 429;
             $data = $response->successful() ? $response->json() : null;
 
             return is_array($data) ? $data : null;

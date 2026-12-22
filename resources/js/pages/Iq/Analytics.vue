@@ -1,6 +1,6 @@
 <script setup>
-import { computed } from "vue";
-import { Head, Link } from "@inertiajs/vue3";
+import { computed, ref, watch } from "vue";
+import { Head, Link, useForm } from "@inertiajs/vue3";
 import AuthShell from "../../layouts/AuthShell.vue";
 
 const props = defineProps({
@@ -10,6 +10,9 @@ const props = defineProps({
     plugins: { type: Array, required: true },
     selected: { type: Object, default: null },
     metrics: { type: Object, default: null },
+    syncUrl: { type: String, required: true },
+    synchronization: { type: Object, required: true },
+    keywordUrl: { type: String, default: null },
 });
 
 const numbers = new Intl.NumberFormat();
@@ -35,6 +38,30 @@ const growth = computed(() => {
 const detailUrl = (slug) => props.analyticsUrl + "?plugin=" + encodeURIComponent(slug);
 const directoryUrl = (slug) => "https://wordpress.org/plugins/" + encodeURIComponent(slug) + "/advanced/";
 const supportUrl = (slug) => "https://wordpress.org/support/plugin/" + encodeURIComponent(slug) + "/";
+const sync = useForm({});
+const keywords = useForm({ keywords: "" });
+const keyword = ref("");
+const history = computed(() => props.metrics?.keywordHistory?.[keyword.value.toLocaleLowerCase("en-US")] ?? []);
+const rankScale = computed(() => Math.max(1, ...history.value.map((point) => point.limit)));
+const knownTerms = computed(() => [...new Map([
+    ...Object.keys(props.metrics?.keywordHistory ?? {}),
+    ...(props.metrics?.keywordTerms ?? []),
+].map((term) => [term.toLocaleLowerCase("en-US"), term])).values()]);
+watch(() => props.selected?.slug, () => {
+    keywords.keywords = (props.metrics?.keywordTerms ?? []).join("\n");
+    keyword.value = knownTerms.value[0] ?? "";
+}, { immediate: true });
+const movement = computed(() => {
+    const recent = history.value.at(-1)?.position;
+    const prior = history.value.at(-2)?.position;
+    if (recent == null || prior == null) return "Comparison unavailable";
+    if (prior === recent) return "Unchanged";
+    return prior > recent ? "Up " + (prior - recent) : "Down " + (recent - prior);
+});
+const runTime = (value) => value ? new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium", timeStyle: "short", timeZone: "UTC",
+}).format(new Date(value)) + " UTC" : "Unavailable";
+const rank = (point) => point.position == null ? "Outside " + point.limit + " examined" : "Position " + point.position;
 </script>
 
 <template>
@@ -52,6 +79,25 @@ const supportUrl = (slug) => "https://wordpress.org/support/plugin/" + encodeURI
                         {{ selected ? "Directory metrics for this plugin." : "Directory performance across the Foomake publisher portfolio." }}
                     </p>
                 </header>
+
+                <section class="rounded-xl border border-slate-200 bg-white p-4 sm:p-6" aria-labelledby="analytics-refresh">
+                    <div class="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                            <h2 id="analytics-refresh" class="font-semibold">Directory synchronization</h2>
+                            <p class="mt-1 text-sm text-slate-600">Last successful {{ runTime(synchronization.successful?.at) }}</p>
+                            <p class="text-sm text-slate-600">Latest scheduled run {{ runTime(synchronization.scheduled?.at) }} · Next {{ runTime(synchronization.nextScheduledAt) }}</p>
+                        </div>
+                        <button type="button" :disabled="sync.processing"
+                            class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-blue-700 disabled:opacity-50"
+                            @click="sync.transform(() => ({ return_to: 'analytics', plugin: selected?.slug ?? null })).post(syncUrl, { preserveScroll: true })">
+                            {{ sync.processing ? "Refreshing…" : "Refresh statistics" }}
+                        </button>
+                    </div>
+                    <p v-if="sync.errors.directory_sync" class="mt-2 text-sm text-amber-800" role="alert">{{ sync.errors.directory_sync }}</p>
+                    <ul v-else-if="synchronization.latest?.failures.length" class="mt-2 list-inside list-disc text-sm text-amber-800">
+                        <li v-for="failure in synchronization.latest.failures" :key="failure">{{ failure }}</li>
+                    </ul>
+                </section>
 
                 <template v-if="!selected">
                     <dl class="grid gap-4 sm:grid-cols-3">
@@ -178,10 +224,44 @@ const supportUrl = (slug) => "https://wordpress.org/support/plugin/" + encodeURI
                                 <dl class="mt-3 grid gap-2 text-sm sm:grid-cols-2">
                                     <template v-for="term in metrics.search.data" :key="term.term">
                                         <dt class="font-semibold">{{ term.term }}</dt>
-                                        <dd>{{ term.position === null ? "Outside first " + term.limit + " results" : "Position " + term.position }}</dd>
+                                        <dd>{{ rank(term) }}</dd>
                                     </template>
                                 </dl>
                             </template>
+                            <div class="mt-4 grid gap-4 lg:grid-cols-2">
+                                <div>
+                                    <label class="block text-sm font-semibold">Ranking history
+                                        <select v-model="keyword" class="mt-1 block w-full rounded-lg border-slate-300">
+                                            <option v-for="term in knownTerms" :key="term" :value="term">{{ term }}</option>
+                                        </select>
+                                    </label>
+                                    <p v-if="!history.length" class="mt-2 text-sm text-slate-600">No observations for this term.</p>
+                                    <template v-else>
+                                        <p class="mt-2 text-sm">{{ rank(history.at(-1)) }} · {{ movement }}</p>
+                                        <div class="mt-3 flex h-20 items-end gap-1 border-b border-slate-300" aria-hidden="true">
+                                            <span v-for="point in history" :key="point.date" class="flex-1 rounded-t bg-[#075ea6]"
+                                                :style="{height: point.position == null ? '2px' : (rankScale - point.position + 1) / rankScale * 100 + '%'}"
+                                                :title="point.date + ' · ' + rank(point)" />
+                                        </div>
+                                        <details class="mt-2 text-sm">
+                                            <summary class="cursor-pointer font-semibold text-blue-700">Dated positions</summary>
+                                            <dl class="mt-2 grid grid-cols-2 gap-1">
+                                                <template v-for="point in history" :key="point.date">
+                                                    <dt>{{ point.date }}</dt><dd>{{ rank(point) }}</dd>
+                                                </template>
+                                            </dl>
+                                        </details>
+                                    </template>
+                                </div>
+                                <form class="rounded-lg border border-slate-200 p-3" @submit.prevent="keywords.put(keywordUrl, { preserveScroll: true })">
+                                    <label class="block text-sm font-semibold">Tracked keywords, one per line
+                                        <textarea v-model="keywords.keywords" class="mt-1 block w-full rounded-lg border-slate-300" rows="5" maxlength="3000" />
+                                    </label>
+                                    <p class="mt-1 text-xs text-slate-600">Up to 24 phrases. Each run examines up to 200 directory results per term.</p>
+                                    <p v-if="keywords.errors.keywords" class="mt-1 text-sm text-rose-800" role="alert">{{ keywords.errors.keywords }}</p>
+                                    <button :disabled="keywords.processing" class="mt-2 rounded-lg bg-[#001f3f] px-3 py-2 text-sm font-semibold text-white">Save terms</button>
+                                </form>
+                            </div>
                         </section>
                     </div>
                 </template>

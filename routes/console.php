@@ -55,10 +55,17 @@ Schedule::command('iq:collect-wordpress-stats --scheduled')
     ->everyFiveMinutes()
     ->timezone('UTC')
     ->withoutOverlapping()
-    ->when(fn (): bool => now('UTC')->format('H:i') === '03:20'
-        || (! DB::table('iq_wordpress_directory_observations')->where('kind', 'sync-scheduled')
-            ->whereJsonLength('payload->failures', 0)->exists()
-            && Cache::add('iq-wordpress-directory-bootstrap', true, now()->addHour())));
+    ->when(function (): bool {
+        $now = now('UTC');
+        $successful = DB::table('iq_wordpress_directory_observations')->where('plugin_slug', '_publisher')
+            ->whereIn('kind', ['sync-scheduled', 'sync-github-scheduled'])->whereJsonLength('payload->failures', 0);
+        if ($now->format('H:i') === '04:20') {
+            return ! $successful->where('observed_on', $now->toDateString())->exists();
+        }
+
+        return $now->format('H') !== '03' && ! $successful->exists()
+            && Cache::add('iq-wordpress-directory-bootstrap', true, $now->copy()->addHour());
+    });
 
 if (app()->environment(['local', 'testing'])) {
     Schedule::call(IqSupportUploadController::scanQuarantine(...))

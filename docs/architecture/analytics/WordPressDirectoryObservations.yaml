@@ -19,7 +19,9 @@ rules:
   - Deployment bootstrap, scheduled collection and manual synchronization retain distinct provenance. A bootstrapped observation does not count as a successful scheduler run.
   - The directory download summary and installer metadata totals retain their independent provenance.
   - The directory active install counter is a bucket. An API zero for an observed listing means fewer than ten active installations.
-  - Compare complete reporting windows only. Dated keyword observations describe the first English United States installer search page.
+  - Compare complete reporting windows only. Dated keyword observations record the actual examined depth for up to 200 English United States directory results per term.
+  - Super Admin can maintain up to 24 terms per plugin. Unpublished listings do not become rank observations, and removed terms retain their history.
+  - The GitHub runner credential can only collect public WordPress.org data and report its result. Job failures remain distinct from missing measurements.
   - Directory analytics collects no merchant identities, review authors, order details, customer records, or activation signals.
 public_interface:
   - iq:collect-wordpress-stats

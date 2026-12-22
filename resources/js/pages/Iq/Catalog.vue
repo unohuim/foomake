@@ -13,6 +13,8 @@ const props = defineProps({
     syncUrl: { type: String, required: true },
     selectedProductSlug: { type: String, required: true },
     sandboxPriceMode: { type: Boolean, required: true },
+    referralsProSource: { type: Object, required: true },
+    referralsProReleases: { type: Array, required: true },
 });
 
 const directorySync = useForm({});
@@ -202,6 +204,24 @@ if (initialProduct) edit(initialProduct);
                 </section>
 
                 <div class="space-y-4">
+                <section v-if="product?.slug === 'foomake-referrals-pro'" class="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+                    <h2 class="font-semibold">Referrals editions and releases</h2>
+                    <dl class="grid gap-3 text-sm sm:grid-cols-2">
+                        <div><dt class="font-semibold">Free · WordPress.org</dt>
+                            <dd>Referral links and customer store credit for WooCommerce.</dd></div>
+                        <div><dt class="font-semibold">Pro · Private distribution</dt>
+                            <dd>Multiple programs, custom incentives and merchant reporting.</dd></div>
+                    </dl>
+                    <p class="text-sm text-slate-600">Latest source version {{ referralsProSource.version }} · {{ referralsProSource.status }}.
+                        Requires Referrals Free {{ referralsProSource.compatibility.free }} or newer and IQ {{ referralsProSource.iqMinimum }} or newer.
+                        Rotating publisher keys require IQ {{ referralsProSource.rotatingKeysIqMinimum }} or newer.</p>
+                    <ul v-if="referralsProReleases.length" class="divide-y divide-slate-200 text-sm">
+                        <li v-for="release in referralsProReleases" :key="release.version" class="py-2">
+                            {{ release.version }} · {{ release.status }}<span v-if="release.released_at"> · {{ release.released_at }}</span>
+                        </li>
+                    </ul>
+                    <p v-else class="text-sm text-slate-600">No private release is registered with this publisher.</p>
+                </section>
                 <form class="space-y-4 rounded-xl border border-slate-200 bg-white p-4" @submit.prevent="save">
                     <h2 class="font-semibold">{{ product ? "Edit product" : "New product" }}</h2>
                     <ul v-if="form.hasErrors" role="alert" class="space-y-1 rounded-lg bg-red-50 p-3 text-sm text-red-800">

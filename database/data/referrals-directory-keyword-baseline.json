@@ -1,0 +1,60 @@
+{
+  "observedAt": "2026-12-17T17:58:30.626940+00:00",
+  "slug": "foomake-referrals",
+  "terms": [
+    {
+      "term": "WooCommerce referral plugin",
+      "position": null,
+      "limit": 100,
+      "locale": "en_US"
+    },
+    {
+      "term": "WooCommerce referral program",
+      "position": null,
+      "limit": 100,
+      "locale": "en_US"
+    },
+    {
+      "term": "WooCommerce refer a friend",
+      "position": 61,
+      "limit": 75,
+      "locale": "en_US"
+    },
+    {
+      "term": "Free WooCommerce referral plugin",
+      "position": null,
+      "limit": 100,
+      "locale": "en_US"
+    },
+    {
+      "term": "Customer referrals",
+      "position": 92,
+      "limit": 100,
+      "locale": "en_US"
+    },
+    {
+      "term": "Referral rewards",
+      "position": 78,
+      "limit": 100,
+      "locale": "en_US"
+    },
+    {
+      "term": "Product referral links",
+      "position": null,
+      "limit": 100,
+      "locale": "en_US"
+    },
+    {
+      "term": "Store credit",
+      "position": null,
+      "limit": 100,
+      "locale": "en_US"
+    },
+    {
+      "term": "Refer a friend plugin",
+      "position": 59,
+      "limit": 99,
+      "locale": "en_US"
+    }
+  ]
+}

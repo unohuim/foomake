@@ -20,6 +20,7 @@ rules:
   - Explicit reconnect targets the tenant's existing canonical website and checks the connection revision under lock. The same assignment survives replacement of the installation key and UUID. Older online credentials and replay records cannot take over the replacement.
   - A different declared domain uses the approved seat reallocation workflow. Offline receipts retain their signed expiry and data and obligations survive activation changes.
   - Remote revocation requires action-bound human proof and actor audit. Disconnect, recovery and revocation leave billing and existing seat usage intact.
+  - The verified Super Admin inventory exposes retained connection and assignment records, current-workspace account context and reported versions without credentials. Directory aggregates never identify installations.
 public_interface:
   - startAutomaticIqEnrollment
   - pollAutomaticIqEnrollmentProof
