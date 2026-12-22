@@ -94,6 +94,9 @@ final class ReferralsProLaunchCatalog
         $appPath = realpath(base_path());
         $deployments = $appPath && basename(dirname($appPath)) === 'releases' ? dirname($appPath) : $appPath;
         $directory = app(WordPressDirectoryAnalytics::class)->synchronizationStatus();
+        $portals = $this->portalRegistry($stripe);
+        $portal = count($portals ?? []) === 1 ? $portals[0] : null;
+        $portalValid = $portal !== null && $this->matchesPortal($portal);
 
         return [
             'seller_account_suffix' => substr($seller['id'], -6),
@@ -106,8 +109,16 @@ final class ReferralsProLaunchCatalog
             'directory_latest_scheduled' => $directory['scheduled']['at'] ?? null,
             'stripe_webhook_events' => $hookStatus,
             'webhook_signing_configured' => filled(config('services.stripe.webhook_secret')),
-            'commercial_portal_configured' => filled(config('services.stripe.commercial_live_portal'))
-                || $this->preparedPortal($stripe) !== null,
+            'commercial_portal_configured' => $portalValid,
+            'portal_registry_count' => $portals === null ? null : count($portals),
+            'portal_is_default' => $portal['is_default'] ?? null,
+            'portal_login_enabled' => data_get($portal, 'login_page.enabled'),
+            'portal_updates_enabled' => data_get($portal, 'features.subscription_update.enabled'),
+            'portal_invoice_history_enabled' => data_get($portal, 'features.invoice_history.enabled'),
+            'portal_payment_method_update_enabled' => data_get($portal, 'features.payment_method_update.enabled'),
+            'portal_cancellation_enabled' => data_get($portal, 'features.subscription_cancel.enabled'),
+            'portal_cancellation_mode' => data_get($portal, 'features.subscription_cancel.mode'),
+            'portal_cancellation_proration' => data_get($portal, 'features.subscription_cancel.proration_behavior'),
             'private_volume_accessible' => $privateVolume,
             'entitlement_signer_configured' => $trust->productionKey('entitlement') !== null,
             'release_signer_configured' => $trust->productionKey('release') !== null,
@@ -185,16 +196,14 @@ final class ReferralsProLaunchCatalog
     /** Reuse only the explicitly marked, non-default live Customer Portal. */
     private function preparedPortal(PendingRequest $stripe, bool $requireVerifiedLookup = false): ?string
     {
-        $response = $stripe->get('billing_portal/configurations', ['active' => 'true', 'limit' => 100]);
-        if (! $response->successful() || $response->json('has_more') !== false) {
+        $portals = $this->portalRegistry($stripe);
+        if ($portals === null) {
             if ($requireVerifiedLookup) {
                 throw new DomainException('Stripe did not return a complete commercial portal lookup.');
             }
 
             return null;
         }
-        $portals = array_values(array_filter((array) $response->json('data'), static fn (array $portal): bool =>
-            data_get($portal, 'metadata.foomake_catalog') === self::PURPOSE));
         if ($portals === []) {
             return null;
         }
@@ -203,6 +212,18 @@ final class ReferralsProLaunchCatalog
         }
 
         return $portals[0]['id'];
+    }
+
+    /** Read the account's portal inventory without exposing IDs, URLs or credentials. */
+    private function portalRegistry(PendingRequest $stripe): ?array
+    {
+        $response = $stripe->get('billing_portal/configurations', ['active' => 'true', 'limit' => 100]);
+        if (! $response->successful() || $response->json('has_more') !== false || ! is_array($response->json('data'))) {
+            return null;
+        }
+
+        return array_values(array_filter($response->json('data'), static fn (array $portal): bool =>
+            data_get($portal, 'metadata.foomake_catalog') === self::PURPOSE));
     }
 
     /** Confirm the portal supports payment recovery and paid-through cancellation only. */
