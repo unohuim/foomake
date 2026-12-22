@@ -127,9 +127,36 @@ final class ReferralsProLaunchCatalog
         if ($this->record($this->manifest())->seller_id !== $seller['id']) {
             throw new DomainException('Verify and bind the existing seller before changing its settings.');
         }
-        $portal = $this->preparedPortal($stripe, requireVerifiedLookup: true);
-        if ($portal === null) {
-            $created = (clone $stripe)->withHeader('Idempotency-Key', 'foomake-referrals-pro-portal-v1')
+        $webhookStatus = $this->prepareWebhookEvents($stripe);
+        $portalStatus = $this->preparePortal($stripe);
+
+        return [
+            'seller_account_suffix' => substr($seller['id'], -6),
+            'commercial_portal_configured' => $portalStatus === 'configured',
+            'portal_status' => $portalStatus,
+            'stripe_webhook_events' => $webhookStatus,
+            'sales_enabled' => CommercialStripeBilling::liveSalesEnabled(),
+        ];
+    }
+
+    /** Keep the account's pre-existing default configuration reserved for its existing consumers. */
+    private function preparePortal(PendingRequest $stripe): string
+    {
+        try {
+            $portal = $this->preparedPortal($stripe, requireVerifiedLookup: true);
+        } catch (DomainException) {
+            return 'portal_lookup_unverified';
+        }
+        if ($portal !== null) {
+            return 'configured';
+        }
+        $default = $stripe->get('billing_portal/configurations', ['active' => 'true', 'is_default' => 'true', 'limit' => 2]);
+        if (! $default->successful() || $default->json('has_more') !== false
+            || count((array) $default->json('data')) !== 1 || $default->json('data.0.is_default') !== true
+            || $default->json('data.0.livemode') !== true) {
+            return 'existing_default_unverified';
+        }
+        $created = (clone $stripe)->withHeader('Idempotency-Key', 'foomake-referrals-pro-portal-v1')
                 ->post('billing_portal/configurations', [
                     'business_profile' => ['headline' => 'Foomake Referrals Pro'],
                     'metadata' => ['foomake_catalog' => self::PURPOSE],
@@ -140,17 +167,13 @@ final class ReferralsProLaunchCatalog
                         'subscription_cancel' => ['enabled' => 'true', 'mode' => 'at_period_end', 'proration_behavior' => 'none'],
                     ],
                 ]);
-            if (! $created->successful() || ! $this->matchesPortal((array) $created->json())) {
-                throw new DomainException('Stripe did not verify the restricted commercial portal.');
-            }
+        if (! $created->successful()) {
+            $code = (string) $created->json('error.code');
+
+            return preg_match('/^[a-z][a-z0-9_]{0,63}$/D', $code) ? $code : 'stripe_rejected_portal_configuration';
         }
 
-        return [
-            'seller_account_suffix' => substr($seller['id'], -6),
-            'commercial_portal_configured' => true,
-            'stripe_webhook_events' => $this->prepareWebhookEvents($stripe),
-            'sales_enabled' => CommercialStripeBilling::liveSalesEnabled(),
-        ];
+        return $this->matchesPortal((array) $created->json()) ? 'configured' : 'created_portal_properties_unverified';
     }
 
     /** Resolve the provisioned configuration without storing a provider identifier in every deployment. */

@@ -172,7 +172,8 @@ it('prepares a restricted portal and extends the existing MRP webhook allowlist 
             '/v1/account' => Http::response(['object' => 'account', 'id' => 'acct_Fixture']),
             '/v1/prices/price_MrpFixture' => Http::response(['id' => 'price_MrpFixture', 'livemode' => true, 'type' => 'recurring']),
             '/v1/billing_portal/configurations' => $request->method() === 'GET'
-                ? Http::response(['has_more' => false, 'data' => []])
+                ? Http::response(['has_more' => false, 'data' => str_contains($request->url(), 'is_default=true')
+                    ? [['is_default' => true, 'livemode' => true]] : []])
                 : Http::response([
                     'id' => 'bpc_Fixture', 'active' => true, 'is_default' => false, 'livemode' => true,
                     'metadata' => ['foomake_catalog' => 'foomake_referrals_pro'], 'login_page' => ['enabled' => false],
