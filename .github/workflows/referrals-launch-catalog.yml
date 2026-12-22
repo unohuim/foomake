@@ -11,6 +11,7 @@ on:
           - inspect
           - prepare
           - readiness
+          - prepare-billing
 
 permissions: {}
 

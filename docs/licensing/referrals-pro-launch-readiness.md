@@ -45,3 +45,11 @@ Set `IQ_ENTITLEMENT_SIGNER_SOCKET` and `IQ_RELEASE_SIGNER_SOCKET` to the respect
 ## Acceptance boundaries
 
 Exercise the production catalog and Stripe event configuration read-only before final approval. Run the local billing suite to qualify the authorized founding offer, expired reservations, live-mode routing with fixtures and existing MRP regression coverage. These checks do not prove that a live payment settled, that an entitlement was signed by the production service or that a candidate was accepted on the production volume. The final approval must name a privately staged, production-compatible Stable version and SHA-256 and cover its publication and live sales together.
+
+## Deployment persistence and provider configuration
+
+After the code deployment, the production publisher saw zero stored Price mappings for the same previously confirmed seller. Read-only readiness initially refused associating the provider with the unbound catalog row. Running the idempotent preparation workflow reattached eight mappings. Treat that observation as a data persistence gate. Verify the backing database and persistence of bindings, approvals, orders and commercial records across an ordinary deployment before opening sales. [Post-deployment inspection](https://github.com/unohuim/foomake/actions/runs/51091775281) · [Mapping recovery](https://github.com/unohuim/foomake/actions/runs/51091888978)
+
+The production probe found no accessible private archive volume, no signer advertised for either purpose and zero private candidates. It also found incomplete event configuration and no commercial portal. [Production readiness evidence](https://github.com/unohuim/foomake/actions/runs/51092028868)
+
+The `prepare-billing` GitHub mode can provision the restricted non-default portal and extend an existing, uniquely matched live webhook's event list. It retains the current endpoint, signing secret and every existing event. It cannot register a replacement webhook or issue a portal session, Checkout, payment or refund. If the existing endpoint cannot be identified, verify it with the account operator. When using the provisioned portal, no manual Stripe configuration identifier is needed in application settings.

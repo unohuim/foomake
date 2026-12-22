@@ -2728,6 +2728,13 @@ final class CommercialStripeBilling
     {
         $stripe = $this->stripe();
         $configuration = (string) config(self::liveMode() ? 'services.stripe.commercial_live_portal' : 'services.stripe.commercial_test_portal');
+        if (self::liveMode() && $configuration === '') {
+            try {
+                $configuration = (string) app(ReferralsProLaunchCatalog::class)->livePortalId();
+            } catch (DomainException $exception) {
+                throw new RuntimeException($exception->getMessage(), previous: $exception);
+            }
+        }
         if (! str_starts_with($configuration, 'bpc_')) {
             throw new RuntimeException('Commercial Stripe test portal is not configured.');
         }

@@ -125,3 +125,75 @@ it('keeps live payment creation closed on a configured live account without appr
         ->toThrow(RuntimeException::class);
     Http::assertNothingSent();
 });
+
+it('reports a missing persisted seller binding without writing to Stripe', function (): void {
+    app()->instance('env', 'production');
+    config([
+        'services.stripe.secret' => 'sk_live_fixture',
+        'services.stripe.subscription_price_id' => 'price_MrpFixture',
+        'filesystems.disks.commercial-private.root' => null,
+    ]);
+    Http::preventStrayRequests();
+    Http::fake([
+        'api.stripe.com/v1/account' => Http::response(['object' => 'account', 'id' => 'acct_Fixture', 'charges_enabled' => true]),
+        'api.stripe.com/v1/prices/price_MrpFixture' => Http::response(['id' => 'price_MrpFixture', 'livemode' => true, 'type' => 'recurring']),
+        'api.stripe.com/v1/billing_portal/configurations*' => Http::response(['data' => [], 'has_more' => false]),
+        'api.stripe.com/v1/webhook_endpoints*' => Http::response(['data' => [[
+            'url' => 'https://foomake.com/billing/stripe/webhook', 'enabled_events' => ['*'],
+            'livemode' => true, 'status' => 'enabled',
+        ]]]),
+    ]);
+    $report = app(ReferralsProLaunchCatalog::class)->inspectReadiness();
+    expect($report['seller_binding'])->toBe('absent')
+        ->and($report['stored_price_mappings'])->toBe(0)
+        ->and($report['stripe_webhook_events'])->toBe('configured')
+        ->and($report['private_volume_accessible'])->toBeFalse()
+        ->and($report['sales_enabled'])->toBeFalse();
+    Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
+    $this->assertDatabaseHas('iq_referrals_launch_catalog', ['seller_id' => null, 'prepared_at' => null]);
+});
+
+it('prepares a restricted portal and extends the existing MRP webhook allowlist without charging', function (): void {
+    app()->instance('env', 'production');
+    config([
+        'services.stripe.secret' => 'sk_live_fixture',
+        'services.stripe.subscription_price_id' => 'price_MrpFixture',
+        'services.stripe.webhook_secret' => 'whsec_fixture',
+    ]);
+    DB::table('iq_referrals_launch_catalog')->update(['seller_id' => 'acct_Fixture', 'verified_at' => now()]);
+    $hook = [
+        'id' => 'we_Fixture', 'url' => 'https://foomake.com/billing/stripe/webhook',
+        'enabled_events' => ['customer.subscription.created'], 'livemode' => true, 'status' => 'enabled',
+    ];
+    Http::preventStrayRequests();
+    Http::fake(function (Illuminate\Http\Client\Request $request) use ($hook) {
+        $path = parse_url($request->url(), PHP_URL_PATH);
+        return match ($path) {
+            '/v1/account' => Http::response(['object' => 'account', 'id' => 'acct_Fixture']),
+            '/v1/prices/price_MrpFixture' => Http::response(['id' => 'price_MrpFixture', 'livemode' => true, 'type' => 'recurring']),
+            '/v1/billing_portal/configurations' => $request->method() === 'GET'
+                ? Http::response(['has_more' => false, 'data' => []])
+                : Http::response([
+                    'id' => 'bpc_Fixture', 'active' => true, 'is_default' => false, 'livemode' => true,
+                    'metadata' => ['foomake_catalog' => 'foomake_referrals_pro'], 'login_page' => ['enabled' => false],
+                    'features' => [
+                        'payment_method_update' => ['enabled' => true], 'invoice_history' => ['enabled' => true],
+                        'subscription_update' => ['enabled' => false],
+                        'subscription_cancel' => ['enabled' => true, 'mode' => 'at_period_end', 'proration_behavior' => 'none'],
+                    ],
+                ]),
+            '/v1/webhook_endpoints' => Http::response(['has_more' => false, 'data' => [$hook]]),
+            '/v1/webhook_endpoints/we_Fixture' => Http::response([...$hook, 'enabled_events' => $request['enabled_events']]),
+            default => throw new RuntimeException('Unexpected Stripe endpoint.'),
+        };
+    });
+    $result = app(ReferralsProLaunchCatalog::class)->prepareBilling();
+    expect($result['commercial_portal_configured'])->toBeTrue()->and($result['stripe_webhook_events'])->toBe('configured')
+        ->and($result['sales_enabled'])->toBeFalse();
+    Http::assertSent(fn ($request) => str_ends_with($request->url(), '/webhook_endpoints/we_Fixture')
+        && array_key_exists('enabled_events', $request->data()) && in_array('customer.subscription.created', $request['enabled_events'], true)
+        && in_array('checkout.session.expired', $request['enabled_events'], true)
+        && array_keys($request->data()) === ['enabled_events']);
+    Http::assertNotSent(fn ($request) => $request->method() === 'POST'
+        && ! str_contains($request->url(), 'billing_portal/configurations') && ! str_contains($request->url(), 'webhook_endpoints/'));
+});

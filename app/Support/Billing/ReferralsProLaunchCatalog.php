@@ -6,6 +6,7 @@ namespace App\Support\Billing;
 
 use App\Http\Controllers\IqPublisherReleaseController;
 use App\Http\Controllers\IqPublisherTrustController;
+use App\Support\Inertia\WordPressDirectoryAnalytics;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -23,6 +24,9 @@ final class ReferralsProLaunchCatalog
     private const TABLE = 'iq_referrals_launch_catalog';
     private const PRODUCT = 'prod_foomake_referrals_pro';
     private const PURPOSE = 'foomake_referrals_pro';
+    private const WEBHOOK_URL = 'https://foomake.com/billing/stripe/webhook';
+    private const WEBHOOK_EVENTS = ['invoice.payment_succeeded', 'invoice.payment_failed', 'checkout.session.completed',
+        'checkout.session.expired', 'customer.subscription.updated', 'customer.subscription.deleted'];
 
     /** Resolve the checked-in price schedule in integer minor units. */
     public function manifest(): array
@@ -61,20 +65,18 @@ final class ReferralsProLaunchCatalog
         $stripe = $this->stripe();
         $seller = $this->verifiedSeller($stripe);
         $row = $this->record($this->manifest());
-        if ($row->seller_id !== $seller['id']) {
+        if ($row->seller_id !== null && $row->seller_id !== $seller['id']) {
             throw new DomainException('The production seller does not match the prepared catalog.');
         }
         $hooks = $stripe->get('webhook_endpoints', ['limit' => 100]);
-        $required = ['invoice.payment_succeeded', 'invoice.payment_failed', 'checkout.session.completed', 'checkout.session.expired',
-            'customer.subscription.updated', 'customer.subscription.deleted'];
         $hookStatus = $hooks->successful() ? 'events_missing' : 'unavailable';
         foreach ((array) $hooks->json('data') as $hook) {
             if (($hook['livemode'] ?? null) !== true || ($hook['status'] ?? null) !== 'enabled'
-                || ($hook['url'] ?? null) !== 'https://foomake.com/billing/stripe/webhook') {
+                || ($hook['url'] ?? null) !== self::WEBHOOK_URL) {
                 continue;
             }
             $events = $hook['enabled_events'] ?? [];
-            if (in_array('*', $events, true) || array_diff($required, $events) === []) {
+            if (in_array('*', $events, true) || array_diff(self::WEBHOOK_EVENTS, $events) === []) {
                 $hookStatus = 'configured';
                 break;
             }
@@ -86,12 +88,26 @@ final class ReferralsProLaunchCatalog
             $privateVolume = false;
         }
         $trust = app(IqPublisherTrustController::class);
+        $database = DB::connection();
+        $driver = $database->getDriverName();
+        $path = $driver === 'sqlite' ? realpath($database->getDatabaseName()) : false;
+        $appPath = realpath(base_path());
+        $deployments = $appPath && basename(dirname($appPath)) === 'releases' ? dirname($appPath) : $appPath;
+        $directory = app(WordPressDirectoryAnalytics::class)->synchronizationStatus();
 
         return [
             'seller_account_suffix' => substr($seller['id'], -6),
+            'seller_binding' => $row->seller_id === null ? 'absent' : 'matching',
+            'stored_price_mappings' => count(json_decode($row->stripe_prices ?? '{}', true, flags: JSON_THROW_ON_ERROR)),
+            'database_driver' => $driver,
+            'sqlite_inside_deployment' => $driver === 'sqlite' && $path && $deployments
+                ? str_starts_with($path, $deployments . DIRECTORY_SEPARATOR) : null,
+            'directory_latest_success' => $directory['successful']['at'] ?? null,
+            'directory_latest_scheduled' => $directory['scheduled']['at'] ?? null,
             'stripe_webhook_events' => $hookStatus,
             'webhook_signing_configured' => filled(config('services.stripe.webhook_secret')),
-            'commercial_portal_configured' => filled(config('services.stripe.commercial_live_portal')),
+            'commercial_portal_configured' => filled(config('services.stripe.commercial_live_portal'))
+                || $this->preparedPortal($stripe) !== null,
             'private_volume_accessible' => $privateVolume,
             'entitlement_signer_configured' => $trust->productionKey('entitlement') !== null,
             'release_signer_configured' => $trust->productionKey('release') !== null,
@@ -101,6 +117,109 @@ final class ReferralsProLaunchCatalog
             'live_billing' => CommercialStripeBilling::liveMode(),
             'sales_enabled' => CommercialStripeBilling::liveSalesEnabled(),
         ];
+    }
+
+    /** Prepare billing settings without opening a Checkout or changing MRP settings. */
+    public function prepareBilling(): array
+    {
+        $stripe = $this->stripe();
+        $seller = $this->verifiedSeller($stripe);
+        if ($this->record($this->manifest())->seller_id !== $seller['id']) {
+            throw new DomainException('Verify and bind the existing seller before changing its settings.');
+        }
+        $portal = $this->preparedPortal($stripe, requireVerifiedLookup: true);
+        if ($portal === null) {
+            $created = (clone $stripe)->withHeader('Idempotency-Key', 'foomake-referrals-pro-portal-v1')
+                ->post('billing_portal/configurations', [
+                    'business_profile' => ['headline' => 'Foomake Referrals Pro'],
+                    'metadata' => ['foomake_catalog' => self::PURPOSE],
+                    'login_page' => ['enabled' => 'false'],
+                    'features' => [
+                        'payment_method_update' => ['enabled' => 'true'], 'invoice_history' => ['enabled' => 'true'],
+                        'subscription_update' => ['enabled' => 'false'],
+                        'subscription_cancel' => ['enabled' => 'true', 'mode' => 'at_period_end', 'proration_behavior' => 'none'],
+                    ],
+                ]);
+            if (! $created->successful() || ! $this->matchesPortal((array) $created->json())) {
+                throw new DomainException('Stripe did not verify the restricted commercial portal.');
+            }
+        }
+
+        return [
+            'seller_account_suffix' => substr($seller['id'], -6),
+            'commercial_portal_configured' => true,
+            'stripe_webhook_events' => $this->prepareWebhookEvents($stripe),
+            'sales_enabled' => CommercialStripeBilling::liveSalesEnabled(),
+        ];
+    }
+
+    /** Resolve the provisioned configuration without storing a provider identifier in every deployment. */
+    public function livePortalId(): ?string
+    {
+        return $this->preparedPortal($this->stripe());
+    }
+
+    /** Reuse only the explicitly marked, non-default live Customer Portal. */
+    private function preparedPortal(PendingRequest $stripe, bool $requireVerifiedLookup = false): ?string
+    {
+        $response = $stripe->get('billing_portal/configurations', ['active' => 'true', 'limit' => 100]);
+        if (! $response->successful() || $response->json('has_more') !== false) {
+            if ($requireVerifiedLookup) {
+                throw new DomainException('Stripe did not return a complete commercial portal lookup.');
+            }
+
+            return null;
+        }
+        $portals = array_values(array_filter((array) $response->json('data'), static fn (array $portal): bool =>
+            data_get($portal, 'metadata.foomake_catalog') === self::PURPOSE));
+        if ($portals === []) {
+            return null;
+        }
+        if (count($portals) !== 1 || ! $this->matchesPortal($portals[0])) {
+            throw new DomainException('The designated commercial portal has conflicting settings.');
+        }
+
+        return $portals[0]['id'];
+    }
+
+    /** Confirm the portal supports payment recovery and paid-through cancellation only. */
+    private function matchesPortal(array $portal): bool
+    {
+        return preg_match('/^bpc_[A-Za-z0-9]+$/D', (string) ($portal['id'] ?? ''))
+            && ($portal['livemode'] ?? null) === true && ($portal['active'] ?? null) === true && ($portal['is_default'] ?? null) === false
+            && data_get($portal, 'metadata.foomake_catalog') === self::PURPOSE
+            && data_get($portal, 'login_page.enabled') === false
+            && data_get($portal, 'features.subscription_update.enabled') === false
+            && data_get($portal, 'features.subscription_cancel.enabled') === true
+            && data_get($portal, 'features.subscription_cancel.mode') === 'at_period_end'
+            && data_get($portal, 'features.subscription_cancel.proration_behavior') === 'none'
+            && data_get($portal, 'features.payment_method_update.enabled') === true
+            && data_get($portal, 'features.invoice_history.enabled') === true;
+    }
+
+    /** Keep the existing webhook address and secret and extend only its event allowlist. */
+    private function prepareWebhookEvents(PendingRequest $stripe): string
+    {
+        $list = $stripe->get('webhook_endpoints', ['limit' => 100]);
+        if (! $list->successful() || $list->json('has_more') !== false || ! filled(config('services.stripe.webhook_secret'))) {
+            return 'existing_endpoint_unverified';
+        }
+        $matches = array_values(array_filter((array) $list->json('data'), static fn (array $hook): bool =>
+            ($hook['url'] ?? null) === self::WEBHOOK_URL && ($hook['livemode'] ?? null) === true && ($hook['status'] ?? null) === 'enabled'));
+        $id = $matches[0]['id'] ?? '';
+        $events = $matches[0]['enabled_events'] ?? null;
+        if (count($matches) !== 1 || ! preg_match('/^we_[A-Za-z0-9]+$/D', $id) || ! is_array($events)) {
+            return 'existing_endpoint_unverified';
+        }
+        if (in_array('*', $events, true) || array_diff(self::WEBHOOK_EVENTS, $events) === []) {
+            return 'configured';
+        }
+        $desired = array_values(array_unique([...$events, ...self::WEBHOOK_EVENTS]));
+        $response = $stripe->post('webhook_endpoints/' . $id, ['enabled_events' => $desired]);
+
+        return $response->successful() && $response->json('id') === $id && $response->json('url') === self::WEBHOOK_URL
+            && $response->json('livemode') === true && $response->json('status') === 'enabled'
+            && array_diff($desired, (array) $response->json('enabled_events')) === [] ? 'configured' : 'update_unverified';
     }
 
     /** Read the current offer, taking the enrollment writer's lock during authorization. */

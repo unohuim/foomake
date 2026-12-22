@@ -144,9 +144,13 @@ final class IqCatalogController extends Controller
         abort_unless(preg_match('/^[a-f0-9]{64}$/D', $digest) && is_string($token)
             && preg_match('/^[A-Za-z0-9_-]{64}$/D', $token) && hash_equals($digest, hash('sha256', $token)), 403);
         $mode = $request->header('X-Foomake-Catalog-Mode');
-        abort_unless(in_array($mode, ['inspect', 'prepare', 'readiness'], true), 422);
+        abort_unless(in_array($mode, ['inspect', 'prepare', 'readiness', 'prepare-billing'], true), 422);
         try {
-            return response()->json($mode === 'readiness' ? $catalog->inspectReadiness() : $catalog->prepare($mode === 'prepare'));
+            return response()->json(match ($mode) {
+                'readiness' => $catalog->inspectReadiness(),
+                'prepare-billing' => $catalog->prepareBilling(),
+                default => $catalog->prepare($mode === 'prepare'),
+            });
         } catch (ConnectionException) {
             return response()->json(['message' => 'Stripe is unreachable from the production app.'], 503);
         } catch (DomainException $exception) {
