@@ -103,6 +103,11 @@ Route::get('/privacy', PublicPrivacyController::class)
     ])
     ->name('privacy');
 
+Route::post('/internal/wordpress-directory-sync', [IqCatalogController::class, 'scheduledSync'])
+    ->withoutMiddleware([CaptureVisitorAttribution::class, StartSession::class, ShareErrorsFromSession::class,
+        ValidateCsrfToken::class, VerifyCsrfToken::class])
+    ->middleware('throttle:3,1,iq-directory-runner');
+
 Route::post('/billing/stripe/webhook', [BillingWebhookController::class, 'store'])
     ->withoutMiddleware([CaptureVisitorAttribution::class, ValidateCsrfToken::class, VerifyCsrfToken::class])
     ->name('billing.stripe.webhook');

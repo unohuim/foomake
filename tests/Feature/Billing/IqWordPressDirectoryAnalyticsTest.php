@@ -18,6 +18,20 @@ beforeEach(function (): void {
     Http::preventStrayRequests();
 });
 
+it('limits the automated production refresh to its dedicated runner credential', function (): void {
+    $token = str_repeat('z', 64);
+    config(['services.iq.directory_sync_digest' => hash('sha256', $token)]);
+    $path = '/internal/wordpress-directory-sync';
+    $this->postJson($path)->assertForbidden();
+    $this->withToken(str_repeat('x', 64))->postJson($path)->assertForbidden();
+    Http::assertNothingSent();
+
+    Http::fake(['api.wordpress.org/*' => Http::response([], 503)]);
+    $this->withToken($token)->withHeader('X-Foomake-Sync-Trigger', 'schedule')->postJson($path)
+        ->assertStatus(503)->assertJsonPath('status.scheduled.source', 'github-scheduled')
+        ->assertJsonPath('status.scheduled.failures.0', 'WordPress.org publisher discovery');
+});
+
 it('limits the portfolio and plugin detail to verified super admins', function (): void {
     $path = '/admin/iq-commercial/analytics';
     $this->get($path)->assertRedirect('/?auth=login');

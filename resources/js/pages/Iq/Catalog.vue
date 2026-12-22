@@ -26,7 +26,10 @@ const releaseLabel = (record) => {
     if (record.slug === "foomake-iq") return "Development";
     return record.slug === "foomake-referrals-pro" ? "Unpublished" : "Draft";
 };
-const syncLabels = { bootstrap: "Deployment snapshot", cli: "Command line", manual: "Manual sync", scheduled: "Scheduled sync" };
+const syncLabels = {
+    bootstrap: "Deployment snapshot", cli: "Command line", manual: "Manual sync", scheduled: "Scheduled sync",
+    "github-scheduled": "GitHub scheduled sync", "github-manual": "GitHub manual sync",
+};
 
 const emptyEdition = () => ({
     slug: "",
@@ -154,6 +157,11 @@ if (initialProduct) edit(initialProduct);
                             </p>
                             <p v-else class="mt-1 text-sm text-slate-600">Waiting for the first collection.</p>
                             <p class="mt-1 text-xs text-slate-600">
+                                Last successful sync
+                                {{ synchronization.successful ? formattedRun(synchronization.successful) + " UTC" : "unavailable" }}
+                                · Next scheduled {{ formattedRun({ at: synchronization.nextScheduledAt }) }} UTC
+                            </p>
+                            <p class="mt-1 text-xs text-slate-600">
                                 <template v-if="synchronization.scheduled">
                                     Latest scheduled run {{ formattedRun(synchronization.scheduled) }} UTC
                                     · {{ synchronization.scheduled.failures.length ? "some feeds unavailable" : "successful" }}
@@ -168,6 +176,9 @@ if (initialProduct) edit(initialProduct);
                             </button>
                         </form>
                     </div>
+                    <ul v-if="synchronization.latest?.failures.length" aria-label="Collection failures" class="mt-2 list-inside list-disc text-sm text-amber-800">
+                        <li v-for="failure in synchronization.latest.failures" :key="failure">{{ failure }}</li>
+                    </ul>
                     <p v-if="directorySync.errors.directory_sync" role="status" class="mt-2 text-sm text-amber-800">{{ directorySync.errors.directory_sync }}</p>
                 </section>
                 <section class="self-start rounded-xl border border-slate-200 bg-white p-4">

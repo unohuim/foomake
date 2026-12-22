@@ -122,6 +122,27 @@ final class IqCatalogController extends Controller
         );
     }
 
+    /** Accept only the isolated GitHub runner credential for a directory-only refresh. */
+    public function scheduledSync(Request $request, WordPressDirectoryAnalytics $analytics): JsonResponse
+    {
+        $digest = (string) config('services.iq.directory_sync_digest');
+        $token = $request->bearerToken();
+        abort_unless(preg_match('/^[a-f0-9]{64}$/D', $digest) && is_string($token)
+            && preg_match('/^[A-Za-z0-9_-]{64}$/D', $token) && hash_equals($digest, hash('sha256', $token)), 403);
+        $trigger = $request->header('X-Foomake-Sync-Trigger');
+        abort_unless(in_array($trigger, ['schedule', 'workflow_dispatch'], true), 422);
+
+        $source = $trigger === 'schedule' ? 'github-scheduled' : 'github-manual';
+        $failures = $analytics->collect($source);
+
+        return response()->json([
+            'source' => $source,
+            'failures' => $failures,
+            'status' => $analytics->synchronizationStatus(),
+            'observations' => $analytics->portfolio(),
+        ], $failures === [] ? 200 : 503);
+    }
+
     /** Create product metadata after publisher authorization and password confirmation. */
     public function store(Request $request): RedirectResponse
     {

@@ -44,6 +44,7 @@ return [
     ],
 
     'iq' => [
+        'directory_sync_digest' => env('IQ_DIRECTORY_SYNC_DIGEST', 'f383277e4876a7e7c8c859365f33dcc1714c90ce7fba06756134d1e134de786b'),
         'sandbox_receipt_seed' => env('IQ_SANDBOX_RECEIPT_SEED'),
         'sandbox_release_seed' => env('IQ_SANDBOX_RELEASE_SIGNING_SEED'),
         'sandbox_archive' => env('IQ_SANDBOX_ARCHIVE'),

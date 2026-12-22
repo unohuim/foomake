@@ -1,0 +1,33 @@
+name: Synchronize WordPress.org metrics
+
+on:
+  schedule:
+    - cron: '20 3 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: wordpress-directory-production-sync
+  cancel-in-progress: false
+
+jobs:
+  synchronize:
+    if: github.repository == 'unohuim/foomake' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Run production directory collection
+        shell: bash
+        env:
+          SYNC_CREDENTIAL: ${{ secrets.FOOMAKE_DIRECTORY_SYNC }}
+          SYNC_TRIGGER: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          test -n "$SYNC_CREDENTIAL"
+          curl --fail-with-body --silent --show-error --max-time 180 \
+            --request POST \
+            --header "Authorization: Bearer $SYNC_CREDENTIAL" \
+            --header "Accept: application/json" \
+            --header "X-Foomake-Sync-Trigger: $SYNC_TRIGGER" \
+            https://foomake.com/internal/wordpress-directory-sync

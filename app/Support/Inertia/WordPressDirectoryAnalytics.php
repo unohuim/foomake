@@ -72,7 +72,7 @@ final class WordPressDirectoryAnalytics
                 'totals' => $this->get(self::STATS . 'downloads.php', ['slug' => $slug, 'historical_summary' => 1]),
                 'distribution' => $this->get(self::STATS, ['slug' => $slug]),
                 'search' => $this->search($slug, $name),
-                'daily' => $this->get(self::STATS . 'downloads.php', ['slug' => $slug, 'limit' => 267]),
+                'daily' => $this->get(self::STATS . 'downloads.php', ['slug' => $slug, 'limit' => 365]),
             ];
 
             foreach ($sources as $kind => $data) {
@@ -126,9 +126,17 @@ final class WordPressDirectoryAnalytics
             ...json_decode($row->payload, true, flags: JSON_THROW_ON_ERROR),
         ] : null;
 
+        $now = now('UTC');
+        $next = $now->copy()->setTime(3, 20);
+        if ($next <= $now) {
+            $next->addDay();
+        }
+
         return [
             'latest' => $status((clone $runs)->orderByDesc('collected_at')->first()),
-            'scheduled' => $status($runs->where('kind', 'sync-scheduled')->orderByDesc('collected_at')->first()),
+            'successful' => $status((clone $runs)->whereJsonLength('payload->failures', 0)->orderByDesc('collected_at')->first()),
+            'scheduled' => $status($runs->whereIn('kind', ['sync-scheduled', 'sync-github-scheduled'])->orderByDesc('collected_at')->first()),
+            'nextScheduledAt' => $next->toIso8601String(),
         ];
     }
 
