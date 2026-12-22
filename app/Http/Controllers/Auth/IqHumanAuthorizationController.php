@@ -12,6 +12,7 @@ use App\Models\Role;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Notifications\IqVerificationCode;
+use App\Support\Billing\CommercialStripeBilling;
 use App\Support\Billing\IqHumanSession;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
@@ -349,10 +350,11 @@ final class IqHumanAuthorizationController extends Controller
     /** Find only the authorized, current target in this human installation context. */
     private function sensitiveTarget(object $human, array $intent): ?object
     {
+        $billingEnabled = app()->environment(['local', 'testing']) || CommercialStripeBilling::liveMode();
         if ($intent['action_id'] === 'confirmBillingChange') {
             $site = IqHumanSession::billingInstallation($human);
 
-            return app()->environment(['local', 'testing']) && $site ? DB::table('iq_billing_changes')
+            return $billingEnabled && $site ? DB::table('iq_billing_changes')
                 ->where('id', $intent['target_ref'])->where('tenant_id', $human->tenant_id)->where('user_id', $human->user_id)
                 ->where('installation_id', $site->id)->where('connection_revision', $site->connection_revision)
                 ->where('state', 'quote')->where('expires_at', '>', now()->timestamp)->first() : null;
@@ -360,7 +362,7 @@ final class IqHumanAuthorizationController extends Controller
         if (in_array($intent['action_id'], ['listSubscriptions', 'listBillingDocuments', 'createBillingPortal'], true)) {
             $tenant = (string) $human->tenant_id;
 
-            return app()->environment(['local', 'testing']) && $intent['target_ref'] === $tenant
+            return $billingEnabled && $intent['target_ref'] === $tenant
                 && IqHumanSession::billingInstallation($human) ? (object) ['id' => $tenant] : null;
         }
         if (in_array($intent['action_id'], ['getAgencyPortfolio', 'listClients'], true)) {
@@ -419,23 +421,26 @@ final class IqHumanAuthorizationController extends Controller
         if ($intent['action_id'] === 'revokeInstallationCredential') {
             return $installation->where('id', $intent['target_ref'])->first();
         }
-        if (app()->environment(['local', 'testing']) && $intent['action_id'] === 'startCheckout') {
+        $checkoutEnabled = app()->environment(['local', 'testing']) || CommercialStripeBilling::liveSalesEnabled();
+        if ($checkoutEnabled && $intent['action_id'] === 'startCheckout') {
             $quote = DB::table('iq_checkout_quotes')->where('id', $intent['target_ref'])
                 ->where('tenant_id', $human->tenant_id)->where('user_id', $human->user_id)
-                ->where('installation_uuid', $human->installation_uuid)->where('expires_at', '>', now()->timestamp)->first();
+                ->where('installation_uuid', $human->installation_uuid)->whereNull('checkout_closed_at')
+                ->where('expires_at', '>', now()->timestamp)->first();
             if ($quote?->handover_id !== null) {
                 $handover = IqHandoverController::recipientInvitation($human, $quote->handover_id);
 
                 return $handover && $handover->accepted_at !== null ? $quote : null;
             }
         }
-        if (! app()->environment(['local', 'testing']) || ! IqHumanSession::billingInstallation($human)) {
+        if (! $checkoutEnabled || ! IqHumanSession::billingInstallation($human)) {
             return null;
         }
 
         return DB::table('iq_checkout_quotes')->where('id', $intent['target_ref'])
             ->where('tenant_id', $human->tenant_id)->where('user_id', $human->user_id)
-            ->where('installation_uuid', $human->installation_uuid)->where('expires_at', '>', now()->timestamp)->first();
+            ->where('installation_uuid', $human->installation_uuid)->whereNull('checkout_closed_at')
+            ->where('expires_at', '>', now()->timestamp)->first();
     }
 
     /** Validate the transport idempotency key before hashing or looking up state. */

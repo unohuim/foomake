@@ -6,6 +6,7 @@ namespace App\Http\Controllers;
 
 use App\Support\Billing\IqDeclaredSite;
 use App\Support\Billing\IqHumanSession;
+use App\Support\Billing\CommercialStripeBilling;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -83,7 +84,7 @@ final class IqSandboxArchiveController extends Controller
     public function manifest(Request $request, IqPublisherTrustController $trust): JsonResponse
     {
         $bearer = $request->bearerToken();
-        $site = $this->sandbox() && is_string($bearer) && preg_match('/^[a-f0-9]{64}$/D', $bearer)
+        $site = $this->archiveAvailable() && is_string($bearer) && preg_match('/^[a-f0-9]{64}$/D', $bearer)
             ? $this->paidAssignment()->where('site.access_digest', hash('sha256', $bearer))
                 ->where('site.access_expires_at', '>', now()->timestamp)->first($this->assignmentColumns()) : null;
         if (! $site) {
@@ -127,26 +128,25 @@ final class IqSandboxArchiveController extends Controller
         if (! is_string($requestKey) || ! preg_match('/^[!-~]{16,128}$/D', $requestKey)) {
             return $this->problem('invalid_request', 422);
         }
-        $seed = base64_decode((string) config('services.iq.sandbox_release_seed'), true);
-        if (! in_array('legacy_ed25519', $input['supported_manifest_versions'], true)
-            || ! function_exists('sodium_crypto_sign_seed_keypair') || $seed === false || strlen($seed) !== SODIUM_CRYPTO_SIGN_SEEDBYTES) {
+        if (! in_array('legacy_ed25519', $input['supported_manifest_versions'], true)) {
             return $this->json(['status' => 'blocked', 'reason_code' => 'release_signer_unavailable']);
         }
-        $entitlementSeed = base64_decode((string) config('services.iq.sandbox_receipt_seed'), true);
-        if (is_string($entitlementSeed) && hash_equals($entitlementSeed, $seed)) {
-            sodium_memzero($seed);
-            sodium_memzero($entitlementSeed);
-
-            return $this->json(['status' => 'blocked', 'reason_code' => 'release_signer_unavailable']);
+        $online = null;
+        $pair = null;
+        if (CommercialStripeBilling::liveMode()) {
+            $online = $trust->productionKey('release');
+            if ($online === null) {
+                return $this->json(['status' => 'blocked', 'reason_code' => 'release_signer_unavailable']);
+            }
+        } else {
+            $pair = $this->sandboxReleaseKey();
+            if ($pair === null) {
+                return $this->json(['status' => 'blocked', 'reason_code' => 'release_signer_unavailable']);
+            }
         }
-        if (is_string($entitlementSeed)) {
-            sodium_memzero($entitlementSeed);
-        }
-        $pair = sodium_crypto_sign_seed_keypair($seed);
-        sodium_memzero($seed);
         try {
-            $fingerprint = hash('sha256', sodium_crypto_sign_publickey($pair));
-            $keyEnd = $trust->signingKeyDeadline('release', $fingerprint, issue: true);
+            $fingerprint = $online['fingerprint'] ?? hash('sha256', sodium_crypto_sign_publickey($pair));
+            $keyEnd = $online['deadline'] ?? $trust->signingKeyDeadline('release', $fingerprint, issue: true);
             if ($keyEnd === null) {
                 return $this->json(['status' => 'blocked', 'reason_code' => 'release_signer_unavailable']);
             }
@@ -172,23 +172,50 @@ final class IqSandboxArchiveController extends Controller
                 'size' => $metadata['size'], 'sha256' => $metadata['sha256'],
                 'url' => rtrim((string) config('app.url'), '/') . route('commercial.archive.deliver', ['grant' => $token], absolute: false),
             ] + (isset($input['trigger']) ? ['trigger' => $trigger] : []) + $metadata['compatibility'], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
-            $secretKey = sodium_crypto_sign_secretkey($pair);
-            try {
-                $signature = base64_encode(sodium_crypto_sign_detached($payload, $secretKey));
-            } finally {
-                sodium_memzero($secretKey);
+            if ($online !== null) {
+                $signature = $trust->productionSignature($online, $payload);
+                if ($signature === null) {
+                    return $this->json(['status' => 'blocked', 'reason_code' => 'release_signer_unavailable']);
+                }
+            } else {
+                $secretKey = sodium_crypto_sign_secretkey($pair);
+                try {
+                    $signature = base64_encode(sodium_crypto_sign_detached($payload, $secretKey));
+                } finally {
+                    sodium_memzero($secretKey);
+                }
             }
 
             return $this->json(['status' => 'available', 'format' => 'legacy_ed25519', 'envelope' => $payload . '.' . $signature]);
         } finally {
-            sodium_memzero($pair);
+            if (is_string($pair)) {
+                sodium_memzero($pair);
+            }
+        }
+    }
+
+    /** Keep disposable sandbox seeds out of the production signing path. */
+    private function sandboxReleaseKey(): ?string
+    {
+        $seed = base64_decode((string) config('services.iq.sandbox_release_seed'), true);
+        if (! function_exists('sodium_crypto_sign_seed_keypair') || ! is_string($seed) || strlen($seed) !== SODIUM_CRYPTO_SIGN_SEEDBYTES) {
+            return null;
+        }
+        $entitlementSeed = base64_decode((string) config('services.iq.sandbox_receipt_seed'), true);
+        try {
+            return is_string($entitlementSeed) && hash_equals($entitlementSeed, $seed) ? null : sodium_crypto_sign_seed_keypair($seed);
+        } finally {
+            sodium_memzero($seed);
+            if (is_string($entitlementSeed)) {
+                sodium_memzero($entitlementSeed);
+            }
         }
     }
 
     /** Deliver the exact approved bytes and revalidate the original scoped grant at use time. */
     public function deliver(string $grant, IqPublisherTrustController $trust): StreamedResponse
     {
-        abort_unless($this->sandbox(), 404);
+        abort_unless($this->archiveAvailable(), 404);
         $digest = hash('sha256', $grant);
         $update = DB::table('iq_private_update_grants')->where('digest', $digest)->first();
         if ($update) {
@@ -269,7 +296,7 @@ final class IqSandboxArchiveController extends Controller
     /** Resolve a channel-listed publisher release or the existing isolated rehearsal artifact. */
     private function archive(?string $releaseId = null): ?array
     {
-        if (! $this->sandbox()) {
+        if (! $this->archiveAvailable()) {
             return null;
         }
         if ($releaseId !== null) {
@@ -281,6 +308,9 @@ final class IqSandboxArchiveController extends Controller
             }
         }
 
+        if (! $this->sandbox()) {
+            return null;
+        }
         $archive = json_decode((string) config('services.iq.sandbox_archive'), true);
         if (! is_array($archive) || ! preg_match('/^[a-z0-9-]{1,128}$/D', $archive['id'] ?? '')
             || ! preg_match('/^\d+(?:\.\d+){1,3}$/D', $archive['version'] ?? '')
@@ -316,7 +346,7 @@ final class IqSandboxArchiveController extends Controller
     /** Read only the paid assignment matching the human's current site and tenant. */
     private function entitledSite(?object $human): ?object
     {
-        if (! $human || ! $this->sandbox()) {
+        if (! $human || ! $this->archiveAvailable()) {
             return null;
         }
         $site = $this->paidAssignment()->where('site.tenant_id', $human->tenant_id)
@@ -347,6 +377,12 @@ final class IqSandboxArchiveController extends Controller
     {
         return app()->environment(['local', 'testing'])
             && preg_match('/^(?:sk|rk)_test_/', (string) config('services.stripe.secret')) === 1;
+    }
+
+    /** Serve published production ZIPs independently of enrollment for new sales. */
+    private function archiveAvailable(): bool
+    {
+        return $this->sandbox() || (CommercialStripeBilling::liveMode() && IqPublisherReleaseController::approvedStable());
     }
 
     /** Check expiry, connection revision and the currently approved artifact. */

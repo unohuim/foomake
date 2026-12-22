@@ -24,7 +24,7 @@ final class IqBillingController extends Controller
     /** List commercial subscriptions for a verified browser administrator or a fresh scoped IQ administrator. */
     public function index(Request $request): JsonResponse
     {
-        abort_unless(app()->environment(['local', 'testing']), 404);
+        abort_unless(app()->environment(['local', 'testing']) || CommercialStripeBilling::liveMode(), 404);
         $now = now()->timestamp;
         $tenant = $this->tenant($request, $now);
         abort_unless($tenant, 403);
@@ -45,7 +45,7 @@ final class IqBillingController extends Controller
     /** Return the tenant's verified commercial invoices, including canceled subscription generations. */
     public function documents(Request $request, CommercialStripeBilling $billing): JsonResponse
     {
-        abort_unless(app()->environment(['local', 'testing']), 404);
+        abort_unless(app()->environment(['local', 'testing']) || CommercialStripeBilling::liveMode(), 404);
         $tenant = $this->tenant($request, now()->timestamp, 'listBillingDocuments');
         $actor = $request->headers->has('Authorization') ? IqHumanSession::administrator($request)?->user_id : $request->user()?->id;
         abort_unless($tenant && $actor, 403);
@@ -64,7 +64,7 @@ final class IqBillingController extends Controller
     /** Exchange one fresh IQ approval for the tenant's restricted Stripe test portal session. */
     public function portal(Request $request, CommercialStripeBilling $billing): JsonResponse
     {
-        abort_unless(app()->environment(['local', 'testing']), 404);
+        abort_unless(app()->environment(['local', 'testing']) || CommercialStripeBilling::liveMode(), 404);
         abort_unless($request->all() === [], 422);
         $key = $request->header('Idempotency-Key');
         $approval = $request->header('X-Commercial-Authorization');
@@ -102,7 +102,7 @@ final class IqBillingController extends Controller
     /** Preview an annual refund or a seat or interval change from an IQ billing session. */
     public function previewChange(Request $request, string $subscriptionId, CommercialStripeBilling $billing): JsonResponse
     {
-        abort_unless(app()->environment(['local', 'testing']), 404);
+        abort_unless(app()->environment(['local', 'testing']) || CommercialStripeBilling::liveMode(), 404);
         $now = now()->timestamp;
         $human = IqHumanSession::administrator($request);
         $site = $human ? IqHumanSession::billingInstallation($human) : null;
@@ -204,7 +204,7 @@ final class IqBillingController extends Controller
     /** Accept a single quote-scoped authorization, then send its immutable provider operation. */
     public function confirmChange(Request $request, string $subscriptionId, CommercialStripeBilling $billing): JsonResponse
     {
-        abort_unless(app()->environment(['local', 'testing']), 404);
+        abort_unless(app()->environment(['local', 'testing']) || CommercialStripeBilling::liveMode(), 404);
         $input = $request->validate(['quote_id' => ['required', 'uuid'], 'confirmed' => ['required', 'accepted']]);
         abort_unless($input['confirmed'] === true && count($request->all()) === 2, 422);
         $key = $this->changeRequestKey($request);
@@ -258,7 +258,7 @@ final class IqBillingController extends Controller
     /** Read only a previously accepted operation owned by the same verified IQ identity. */
     public function changeStatus(Request $request, string $operationId, CommercialStripeBilling $billing): JsonResponse
     {
-        abort_unless(app()->environment(['local', 'testing']), 404);
+        abort_unless(app()->environment(['local', 'testing']) || CommercialStripeBilling::liveMode(), 404);
         $human = IqHumanSession::administrator($request);
         $site = $human ? IqHumanSession::billingInstallation($human) : null;
         abort_unless($human && $site && (int) $human->sensitive_expires_at > now()->timestamp, 403);

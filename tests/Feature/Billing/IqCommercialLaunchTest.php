@@ -1,0 +1,127 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Models\User;
+use App\Support\Billing\CommercialStripeBilling;
+use App\Support\Billing\ReferralsProLaunchCatalog;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
+
+function launchQuote(User $user, string $schedule, int $now): object
+{
+    $id = (string) Str::uuid();
+    DB::table('iq_checkout_quotes')->insert([
+        'id' => $id, 'tenant_id' => $user->tenant_id, 'user_id' => $user->id,
+        'installation_uuid' => (string) Str::uuid(), 'currency' => 'usd', 'interval' => 'month',
+        'quantity' => 1, 'amount' => $schedule === 'founding' ? 1100 : 1500,
+        'price_id' => $schedule === 'founding' ? 'price_FoundingFixture' : 'price_RegularFixture',
+        'price_schedule' => $schedule, 'selection_digest' => hash('sha256', 'selection:' . $id),
+        'idempotency_digest' => hash('sha256', 'idempotency:' . $id), 'issued_at' => $now, 'expires_at' => $now + 600,
+    ]);
+
+    return DB::table('iq_checkout_quotes')->where('id', $id)->firstOrFail();
+}
+
+it('keeps authorized founding terms after enrollment closes and rejects merely quoted or expired offers', function (): void {
+    $now = now()->timestamp;
+    $publisher = User::factory()->create();
+    $user = User::factory()->create();
+    $catalog = app(ReferralsProLaunchCatalog::class);
+    $accepted = launchQuote($user, 'founding', $now);
+    $unaccepted = launchQuote($user, 'founding', $now);
+    expect(DB::transaction(fn () => $catalog->authorizeCheckout($accepted, $now)))->toBeTrue();
+    $catalog->setFoundingEnrollment(false, $publisher->id);
+    expect(DB::transaction(fn () => $catalog->authorizeCheckout($unaccepted, $now + 1)))->toBeFalse();
+    expect(DB::transaction(fn () => $catalog->authorizeCheckout($accepted, $now + 1)))->toBeFalse();
+    expect(DB::table('iq_checkout_quotes')->where('id', $accepted->id)->value('checkout_authorized_at'))->toBe($now);
+    expect(DB::table('iq_checkout_quotes')->where('id', $accepted->id)->value('price_schedule'))->toBe('founding');
+    $regular = launchQuote($user, 'regular', $now);
+    expect(DB::transaction(fn () => $catalog->authorizeCheckout($regular, $now + 600)))->toBeFalse();
+});
+
+it('reconciles an authorized founding payment through the live event path after enrollment closes', function (): void {
+    $this->freezeTime();
+    $now = now()->timestamp;
+    $user = User::factory()->create();
+    $catalog = app(ReferralsProLaunchCatalog::class);
+    $quote = launchQuote($user, 'founding', $now);
+    expect(DB::transaction(fn () => $catalog->authorizeCheckout($quote, $now)))->toBeTrue();
+    $catalog->setFoundingEnrollment(false, $user->id);
+    app()->instance('env', 'production');
+    config(['services.stripe.secret' => 'sk_live_fixture', 'services.stripe.commercial_live' => true,
+        'services.stripe.commercial_live_sales' => false, 'services.stripe.webhook_secret' => 'whsec_live_path_fixture']);
+    $agreement = (string) Str::uuid();
+    DB::table('commercial_billing_agreements')->insert([
+        'id' => $agreement, 'tenant_id' => $user->tenant_id, 'product_id' => 'foomake-referrals-pro',
+        'price_id' => $quote->price_id, 'currency' => 'usd', 'interval' => 'month', 'quantity' => 1,
+        'source_quote_id' => $quote->id, 'stripe_checkout_id' => 'cs_live_fixture',
+    ]);
+    Http::preventStrayRequests();
+    Http::fake(['api.stripe.com/v1/checkout/sessions/cs_live_fixture' => Http::response([
+        'id' => 'cs_live_fixture', 'livemode' => true, 'mode' => 'subscription', 'client_reference_id' => $agreement,
+        'metadata' => [CommercialStripeBilling::AGREEMENT_METADATA => $agreement],
+        'status' => 'complete', 'payment_status' => 'paid', 'subscription' => 'sub_fixture',
+        'customer' => 'cus_fixture', 'invoice' => 'in_fixture',
+    ])]);
+    $end = $now + 31 * 86400;
+    $payload = json_encode([
+        'id' => 'evt_fixture', 'created' => $now, 'type' => 'invoice.payment_succeeded', 'livemode' => true,
+        'data' => ['object' => [
+            'id' => 'in_fixture', 'livemode' => true, 'customer' => 'cus_fixture', 'currency' => 'usd',
+            'status' => 'paid', 'amount_paid' => 1100,
+            'parent' => ['subscription_details' => ['subscription' => 'sub_fixture',
+                'metadata' => [CommercialStripeBilling::AGREEMENT_METADATA => $agreement]]],
+            'lines' => ['has_more' => false, 'data' => [[
+                'quantity' => 1, 'amount' => 1100, 'currency' => 'usd', 'period' => ['start' => $now, 'end' => $end],
+                'pricing' => ['price_details' => ['price' => $quote->price_id]],
+            ]]],
+        ]],
+    ], JSON_THROW_ON_ERROR);
+    $signature = hash_hmac('sha256', $now . '.' . $payload, 'whsec_live_path_fixture');
+    foreach ([1, 2] as $retry) {
+        $this->call('POST', '/billing/stripe/webhook', [], [], [], [
+            'CONTENT_TYPE' => 'application/json', 'HTTP_STRIPE_SIGNATURE' => "t=$now,v1=$signature",
+        ], $payload)->assertOk();
+    }
+    Http::assertSentCount(1);
+    $this->assertDatabaseHas('commercial_billing_agreements', [
+        'id' => $agreement, 'price_schedule' => 'founding', 'paid_through' => $end,
+    ]);
+    expect($user->tenant->fresh()->billing_provider_subscription_id)->toBeNull();
+});
+
+it('releases an expired unpaid ordinary checkout without granting founding eligibility', function (): void {
+    $now = now()->timestamp;
+    $user = User::factory()->create();
+    $quote = launchQuote($user, 'founding', $now);
+    app()->instance('env', 'production');
+    config(['services.stripe.secret' => 'sk_live_fixture', 'services.stripe.commercial_live' => true]);
+    $agreement = (string) Str::uuid();
+    DB::table('commercial_billing_agreements')->insert([
+        'id' => $agreement, 'tenant_id' => $user->tenant_id, 'product_id' => 'foomake-referrals-pro',
+        'price_id' => $quote->price_id, 'currency' => 'usd', 'interval' => 'month', 'quantity' => 1,
+        'source_quote_id' => $quote->id, 'stripe_checkout_id' => 'cs_live_expired',
+    ]);
+    Http::preventStrayRequests();
+    Http::fake(['api.stripe.com/v1/checkout/sessions/cs_live_expired' => Http::response([
+        'id' => 'cs_live_expired', 'livemode' => true, 'status' => 'expired', 'payment_status' => 'unpaid', 'mode' => 'subscription',
+        'client_reference_id' => $agreement, 'metadata' => [CommercialStripeBilling::AGREEMENT_METADATA => $agreement],
+        'invoice' => null, 'subscription' => null,
+    ])]);
+    expect(app(CommercialStripeBilling::class)->handoverCheckoutProgress($agreement, 'cs_live_expired'))->toBe('canceled');
+    $this->assertDatabaseMissing('commercial_billing_agreements', ['id' => $agreement]);
+    $this->assertDatabaseHas('iq_checkout_quotes', ['id' => $quote->id, 'expired_stripe_checkout_id' => 'cs_live_expired']);
+});
+
+it('keeps live payment creation closed on a configured live account without approved release prerequisites', function (): void {
+    $user = User::factory()->create();
+    app()->instance('env', 'production');
+    config(['services.stripe.secret' => 'sk_live_fixture', 'services.stripe.commercial_live' => true,
+        'services.stripe.commercial_live_sales' => true]);
+    Http::fake();
+    expect(fn () => app(CommercialStripeBilling::class)->start($user->tenant, 'usd', 'month', 1))
+        ->toThrow(RuntimeException::class);
+    Http::assertNothingSent();
+});

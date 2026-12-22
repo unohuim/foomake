@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Support\Billing;
 
 use App\Http\Controllers\IqHandoverController;
+use App\Http\Controllers\IqPublisherReleaseController;
+use App\Http\Controllers\IqPublisherTrustController;
 use App\Models\Tenant;
 use App\Models\User;
 use Carbon\CarbonImmutable;
@@ -16,6 +18,7 @@ use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use DomainException;
 use InvalidArgumentException;
 use JsonException;
 use RuntimeException;
@@ -24,25 +27,55 @@ use RuntimeException;
 final class CommercialStripeBilling
 {
     public const AGREEMENT_METADATA = 'foomake_commercial_agreement';
+    public const CHECKOUT_QUOTE_METADATA = 'foomake_commercial_quote';
+
+    /** Keep the live provider adapter separate from the decision to accept new orders. */
+    public static function liveMode(): bool
+    {
+        return app()->environment('production') && config('services.stripe.commercial_live') === true
+            && preg_match('/^(?:sk|rk)_live_/', (string) config('services.stripe.secret')) === 1;
+    }
+
+    /** Allow reconciliation and lifecycle work even when new sales are paused. */
+    public static function enabled(): bool
+    {
+        return self::liveMode() || (app()->environment(['local', 'testing'])
+            && preg_match('/^(?:sk|rk)_test_/', (string) config('services.stripe.secret')) === 1
+            && is_array(json_decode((string) config('services.stripe.commercial_test_prices'), true)));
+    }
+
+    /** Require explicit sales approval separately from the production billing runtime. */
+    public static function liveSalesEnabled(): bool
+    {
+        if (! self::liveMode() || config('services.stripe.commercial_live_sales') !== true
+            || ! IqPublisherReleaseController::approvedStable()) {
+            return false;
+        }
+        $trust = app(IqPublisherTrustController::class);
+
+        return $trust->productionKey('entitlement') !== null && $trust->productionKey('release') !== null;
+    }
 
     /** Reconcile the exact test Checkout without removing any paid agreement or financial history. */
     public function handoverCheckoutProgress(string $agreementId, string $checkoutId): string
     {
         $agreement = DB::table('commercial_billing_agreements')->where('id', $agreementId)
             ->where('stripe_checkout_id', $checkoutId)->first();
-        if (! $agreement || ! $agreement->source_quote_id || ! str_starts_with($checkoutId, 'cs_test_')) {
+        if (! $agreement || ! $agreement->source_quote_id || ! str_starts_with($checkoutId, self::liveMode() ? 'cs_live_' : 'cs_test_')) {
             return 'pending';
         }
         $quote = DB::table('iq_checkout_quotes')->where('id', $agreement->source_quote_id)->first();
-        if (! $quote || $quote->handover_id === null) {
+        if (! $quote || ($quote->handover_id === null && $quote->price_schedule === null)) {
             return 'pending';
         }
         if ($agreement->paid_through !== null) {
             return 'succeeded';
         }
         $checkout = $this->stripe()->get('checkout/sessions/' . rawurlencode($checkoutId));
-        if (! $checkout->successful() || $checkout->json('livemode') !== false || $checkout->json('id') !== $checkoutId
-            || $checkout->json('mode') !== 'subscription') {
+        if (! $checkout->successful() || $checkout->json('livemode') !== self::liveMode() || $checkout->json('id') !== $checkoutId
+            || $checkout->json('mode') !== 'subscription' || (self::liveMode()
+                && ($checkout->json('client_reference_id') !== $agreementId
+                    || $checkout->json('metadata.' . self::AGREEMENT_METADATA) !== $agreementId))) {
             throw new RuntimeException('Stripe could not confirm the handover Checkout.');
         }
         if ($checkout->json('status') === 'open') {
@@ -63,18 +96,50 @@ final class CommercialStripeBilling
             $agreements = DB::table('commercial_billing_agreements')->where('id', $agreement->id)
                 ->where('source_quote_id', $quote->id)->where('stripe_checkout_id', $checkoutId);
             $current = $agreements->lockForUpdate()->first();
-            $transition = DB::table('iq_client_handovers')->where('id', $quote->handover_id)
-                ->where('recipient_tenant_id', $agreement->tenant_id)->whereNull('paid_at');
+            $transition = $quote->handover_id !== null
+                ? DB::table('iq_client_handovers')->where('id', $quote->handover_id)
+                    ->where('recipient_tenant_id', $agreement->tenant_id)->whereNull('paid_at')
+                : null;
             if (! $current || $current->paid_through !== null || $current->stripe_subscription_id !== null
-                || $current->last_paid_invoice_id !== null || ! $transition->lockForUpdate()->first()
-                || DB::table('iq_commercial_allocations')->where('agreement_id', $current->id)->exists()) {
+                || $current->last_paid_invoice_id !== null || ($transition && ! $transition->lockForUpdate()->first())) {
                 return 'processing';
             }
             $quotes->update(['checkout_closed_at' => now()->timestamp, 'expired_stripe_checkout_id' => $checkoutId]);
-            $transition->update(['checkout_started_at' => null]);
-            $agreements->delete();
+            $transition?->update(['checkout_started_at' => null]);
+            if (DB::table('commercial_cutoff_subscriptions')->where('agreement_id', $current->id)->exists()) {
+                $agreements->update(['source_quote_id' => null, 'stripe_checkout_id' => null, 'stripe_checkout_url' => null]);
+            } elseif (! DB::table('iq_commercial_allocations')->where('agreement_id', $current->id)->exists()) {
+                $agreements->delete();
+            } else {
+                throw new RuntimeException('Unpaid Checkout unexpectedly has active allocations.');
+            }
 
             return 'canceled';
+        }, 3);
+    }
+
+    /** Recover a live Checkout reference from a verified webhook after an interrupted HTTP response. */
+    public function bindLiveCheckout(array $checkout, string $agreementId): void
+    {
+        $id = $checkout['id'] ?? null;
+        $quoteId = data_get($checkout, 'metadata.' . self::CHECKOUT_QUOTE_METADATA);
+        if (! self::liveMode() || ! is_string($id) || ! str_starts_with($id, 'cs_live_') || ! is_string($quoteId)
+            || ($checkout['livemode'] ?? null) !== true || ($checkout['client_reference_id'] ?? null) !== $agreementId
+            || ($checkout['mode'] ?? null) !== 'subscription') {
+            return;
+        }
+        DB::transaction(function () use ($checkout, $agreementId, $id, $quoteId): void {
+            $agreements = DB::table('commercial_billing_agreements')->where('id', $agreementId)->where('source_quote_id', $quoteId);
+            $agreement = (clone $agreements)->lockForUpdate()->first();
+            $quote = $agreement ? DB::table('iq_checkout_quotes')->where('id', $quoteId)->where('tenant_id', $agreement->tenant_id)->first() : null;
+            if (! $quote || $quote->checkout_closed_at !== null || ! $quote->checkout_authorized_at
+                || (int) $quote->checkout_authorized_at >= (int) $quote->expires_at
+                || ($checkout['expires_at'] ?? null) !== (int) $quote->checkout_authorized_at + 3600
+                || ($checkout['currency'] ?? null) !== $agreement->currency
+                || ($checkout['amount_subtotal'] ?? null) !== (int) $quote->amount) {
+                return;
+            }
+            $agreements->whereNull('stripe_checkout_id')->update(['stripe_checkout_id' => $id]);
         }, 3);
     }
 
@@ -145,12 +210,26 @@ final class CommercialStripeBilling
         return min((int) $agreement->renewal_failure_period_end, (int) $agreement->renewal_failure_first_at + 7 * 86400);
     }
 
-    /** Reserve one agreement per tenant and start Stripe-hosted test Checkout. */
+    /** Reserve one agreement per tenant and start Stripe-hosted Checkout. */
     public function start(Tenant $tenant, string $currency, string $interval, int $quantity, ?object $quote = null): string
     {
         $stripe = $this->stripe();
-        $prices = json_decode((string) config('services.stripe.commercial_test_prices'), true);
-        $price = $prices[$currency][$interval] ?? null;
+        $schedule = $quote->price_schedule ?? null;
+        $authorizedAt = (int) ($quote->checkout_authorized_at ?? 0);
+        if (self::liveMode()) {
+            if (! self::liveSalesEnabled() || ! $quote || ! is_string($schedule) || $authorizedAt <= 0
+                || $authorizedAt > now()->timestamp || $authorizedAt >= (int) $quote->expires_at) {
+                throw new RuntimeException('This live Checkout is not authorized.');
+            }
+            $terms = $this->quote($currency, $interval, $quantity, $schedule);
+            $price = $terms['price_id'];
+            if ($terms['amount'] !== (int) $quote->amount) {
+                throw new RuntimeException('The authorized Checkout amount changed.');
+            }
+        } else {
+            $prices = json_decode((string) config('services.stripe.commercial_test_prices'), true);
+            $price = $prices[$currency][$interval] ?? null;
+        }
         if (! in_array($currency, ['cad', 'usd'], true) || ! in_array($interval, ['month', 'year'], true)
             || $quantity < 1 || $quantity > ReferralsProLaunchCatalog::MAXIMUM_SELF_SERVE_SITES
             || ! is_string($price) || ! str_starts_with($price, 'price_')) {
@@ -196,6 +275,13 @@ final class CommercialStripeBilling
                 }
                 $this->reserveReactivation($agreement, $quote, $price, $currency, $interval, $quantity);
                 $agreement = $query->firstOrFail();
+            } elseif ($quote && $agreement->source_quote_id === null && $agreement->paid_through === null
+                && $agreement->stripe_checkout_id === null && $agreement->stripe_subscription_id === null
+                && DB::table('commercial_cutoff_subscriptions')->where('agreement_id', $agreement->id)->exists()) {
+                $this->verifyReplacementAllocation($agreement, $quote, $quantity);
+                $query->update(['source_quote_id' => $quote->id, 'price_id' => $price, 'currency' => $currency,
+                    'interval' => $interval, 'quantity' => $quantity]);
+                $agreement = $query->firstOrFail();
             }
 
             return $agreement;
@@ -209,14 +295,18 @@ final class CommercialStripeBilling
         }
 
         $metadata = [self::AGREEMENT_METADATA => $agreement->id];
+        if (self::liveMode()) {
+            $metadata[self::CHECKOUT_QUOTE_METADATA] = $quote->id;
+        }
         $return = $quote
             ? rtrim((string) config('app.url'), '/') . route('iq.checkout.return', absolute: false)
             : $this->billingReturnUrl();
-        $recipientEmail = $quote && ($quote->handover_id ?? null) !== null
+        $verifiedBuyer = $quote && (self::liveMode() || ($quote->handover_id ?? null) !== null);
+        $recipientEmail = $verifiedBuyer
             ? User::query()->where('tenant_id', $tenant->id)->whereKey($quote->user_id)->whereNotNull('email_verified_at')->value('email')
             : $tenant->users()->orderBy('id')->value('email');
-        if (($quote->handover_id ?? null) !== null && ! is_string($recipientEmail)) {
-            throw new RuntimeException('The handover recipient must have a verified billing email.');
+        if ($verifiedBuyer && ! is_string($recipientEmail)) {
+            throw new RuntimeException('Checkout requires the verified purchaser’s billing email.');
         }
         $hasPrevious = $quote && DB::table('commercial_cutoff_subscriptions')->where('agreement_id', $agreement->id)->exists();
         $session = $stripe->withHeader('Idempotency-Key', 'foomake-commercial-checkout-' . ($hasPrevious ? $quote->id : $agreement->id))
@@ -229,16 +319,22 @@ final class CommercialStripeBilling
                 'metadata' => $metadata,
                 'subscription_data' => ['metadata' => $metadata],
                 'line_items' => [['price' => $price, 'quantity' => $quantity]],
-            ]);
+            ] + (self::liveMode() ? [
+                'expires_at' => $authorizedAt + 3600,
+                'automatic_tax' => ['enabled' => config('services.stripe.commercial_live_tax') ? 'true' : 'false'],
+            ] : []));
 
         $url = $session->json('url');
         $id = $session->json('id');
-        if (! $session->successful() || $session->json('livemode') !== false || ! is_string($id) || ! str_starts_with($id, 'cs_test_')
+        if (! $session->successful() || $session->json('livemode') !== self::liveMode() || ! is_string($id)
+            || ! str_starts_with($id, self::liveMode() ? 'cs_live_' : 'cs_test_')
             || ! is_string($url) || parse_url($url, PHP_URL_SCHEME) !== 'https' || parse_url($url, PHP_URL_HOST) !== 'checkout.stripe.com') {
             throw new RuntimeException('Stripe did not return a verified test Checkout session.');
         }
 
-        DB::table('commercial_billing_agreements')->where('id', $agreement->id)->whereNull('stripe_checkout_id')->update([
+        DB::table('commercial_billing_agreements')->where('id', $agreement->id)
+            ->where(fn ($query) => $query->whereNull('stripe_checkout_id')->orWhere('stripe_checkout_id', $id))
+            ->whereNull('paid_through')->update([
             'stripe_checkout_id' => $id,
             'stripe_checkout_url' => Crypt::encryptString($url),
         ]);
@@ -255,6 +351,27 @@ final class CommercialStripeBilling
         string $interval,
         int $quantity
     ): void {
+        $this->verifyReplacementAllocation($agreement, $quote, $quantity);
+        DB::table('commercial_cutoff_subscriptions')->insert([
+            'subscription_id' => $agreement->stripe_subscription_id, 'agreement_id' => $agreement->id,
+            'customer_id' => $agreement->stripe_customer_id, 'paid_invoice_id' => $agreement->last_paid_invoice_id,
+            'renewal_invoice_id' => $agreement->renewal_failure_invoice_id, 'price_id' => $agreement->price_id,
+            'currency' => $agreement->currency, 'quantity' => $agreement->quantity, 'paid_through' => $agreement->paid_through,
+            'renewal_period_end' => $agreement->renewal_failure_period_end, 'canceled_at' => $agreement->renewal_cutoff_canceled_at,
+            'price_schedule' => $agreement->price_schedule,
+        ]);
+        DB::table('commercial_billing_agreements')->where('id', $agreement->id)->update([
+            'source_quote_id' => $quote->id, 'price_id' => $price, 'currency' => $currency, 'interval' => $interval, 'quantity' => $quantity,
+            'stripe_checkout_id' => null, 'stripe_checkout_url' => null, 'stripe_subscription_id' => null, 'stripe_customer_id' => null,
+            'last_paid_invoice_id' => null, 'paid_through' => null, 'cancel_at_period_end' => false, 'price_schedule' => null,
+            'renewal_failure_invoice_id' => null, 'renewal_failure_first_at' => null, 'renewal_failure_period_end' => null,
+            'renewal_cutoff_canceled_at' => null, 'renewal_payment_pending' => false,
+        ]);
+    }
+
+    /** Check the new order can retain allocations without silently moving or releasing sites. */
+    private function verifyReplacementAllocation(object $agreement, object $quote, int $quantity): void
+    {
         $assignments = self::seatAllocations($agreement)->lockForUpdate()->get(['site.id', 'site.environment']);
         if (($quote->installation_id ?? null) && $assignments->isNotEmpty()
             && ! $assignments->contains('id', $quote->installation_id)) {
@@ -265,35 +382,57 @@ final class CommercialStripeBilling
         if ($production > $quantity || $sites->count() - $production > $quantity * 10) {
             throw new RuntimeException('The new allowance cannot fit existing commercial assignments.');
         }
-        DB::table('commercial_cutoff_subscriptions')->insert([
-            'subscription_id' => $agreement->stripe_subscription_id, 'agreement_id' => $agreement->id,
-            'customer_id' => $agreement->stripe_customer_id, 'paid_invoice_id' => $agreement->last_paid_invoice_id,
-            'renewal_invoice_id' => $agreement->renewal_failure_invoice_id, 'price_id' => $agreement->price_id,
-            'currency' => $agreement->currency, 'quantity' => $agreement->quantity, 'paid_through' => $agreement->paid_through,
-            'renewal_period_end' => $agreement->renewal_failure_period_end, 'canceled_at' => $agreement->renewal_cutoff_canceled_at,
-        ]);
-        DB::table('commercial_billing_agreements')->where('id', $agreement->id)->update([
-            'source_quote_id' => $quote->id, 'price_id' => $price, 'currency' => $currency, 'interval' => $interval, 'quantity' => $quantity,
-            'stripe_checkout_id' => null, 'stripe_checkout_url' => null, 'stripe_subscription_id' => null, 'stripe_customer_id' => null,
-            'last_paid_invoice_id' => null, 'paid_through' => null, 'cancel_at_period_end' => false,
-            'renewal_failure_invoice_id' => null, 'renewal_failure_first_at' => null, 'renewal_failure_period_end' => null,
-            'renewal_cutoff_canceled_at' => null, 'renewal_payment_pending' => false,
-        ]);
     }
 
     /** Resolve an immutable sandbox price and calculate the whole-quantity volume total. */
-    public function quote(string $currency, string $interval, int $quantity): array
+    public function quote(string $currency, string $interval, int $quantity, ?string $schedule = null): array
     {
         if ($quantity < 1 || $quantity > ReferralsProLaunchCatalog::MAXIMUM_SELF_SERVE_SITES) {
             throw new RuntimeException('The site quantity is outside the self-service range.');
         }
-        foreach ($this->testPriceTiers($currency, $interval) as $tier) {
+        foreach ($this->priceTiers($currency, $interval, $schedule) as $tier) {
             if ($quantity >= $tier['minimum_sites'] && $quantity <= $tier['maximum_sites']) {
                 return ['price_id' => $tier['price_version'], 'amount' => $tier['unit_amount'] * $quantity];
             }
         }
 
         throw new RuntimeException('Commercial test price has no valid volume tier.');
+    }
+
+    /** Use the immutable launch price book for live selection and verified published prices. */
+    public function priceTiers(string $currency, string $interval, ?string $schedule = null): array
+    {
+        if (! self::liveMode()) {
+            return $this->testPriceTiers($currency, $interval);
+        }
+        $catalog = app(ReferralsProLaunchCatalog::class);
+        try {
+            $tiers = $catalog->priceTiers($currency, $interval, $schedule ?? $catalog->enrollmentSchedule());
+        } catch (DomainException $exception) {
+            throw new RuntimeException($exception->getMessage(), previous: $exception);
+        }
+        $id = $tiers[0]['price_version'];
+        $price = $this->stripe()->get('prices/' . rawurlencode($id), ['expand' => ['tiers', 'product']]);
+        if (! $price->successful() || $price->json('id') !== $id || $price->json('livemode') !== true
+            || $price->json('active') !== true || $price->json('product.active') !== true
+            || $price->json('product.id') !== 'prod_foomake_referrals_pro' || $price->json('currency') !== $currency
+            || $price->json('recurring.interval') !== $interval || $price->json('recurring.interval_count') !== 1
+            || $price->json('recurring.usage_type') !== 'licensed' || $price->json('billing_scheme') !== 'tiered'
+            || $price->json('tiers_mode') !== 'volume' || $price->json('tax_behavior') !== 'exclusive') {
+            throw new RuntimeException('The production Referrals Pro Price is unavailable.');
+        }
+        $expected = array_map(static fn (array $tier): array => [
+            $tier['maximum_sites'] === ReferralsProLaunchCatalog::MAXIMUM_SELF_SERVE_SITES ? null : $tier['maximum_sites'],
+            $tier['unit_amount'],
+        ], $tiers);
+        $actual = array_map(static fn (array $tier): array => [
+            $tier['up_to'] ?? null, (empty($tier['flat_amount']) ? $tier['unit_amount'] ?? null : null),
+        ], (array) $price->json('tiers'));
+        if ($expected !== $actual) {
+            throw new RuntimeException('The live Stripe tier amounts differ from the approved price book.');
+        }
+
+        return $tiers;
     }
 
     /** Serve the same provider-verified sandbox tiers to the test catalog and quote engine. */
@@ -368,6 +507,7 @@ final class CommercialStripeBilling
             && $end > (int) $agreement->paid_through
             ? $this->projectScheduledTerms($stripe, $agreement, $invoice) : null;
         if (! $agreement
+            || (self::liveMode() && ($invoice['livemode'] ?? null) !== true)
             || ! (is_string($invoiceId) && str_starts_with($invoiceId, 'in_'))
             || ! (is_string($subscription) && str_starts_with($subscription, 'sub_'))
             || ! (is_string($customer) && str_starts_with($customer, 'cus_'))
@@ -381,20 +521,32 @@ final class CommercialStripeBilling
             return;
         }
 
+        $eligibility = [];
         if ($agreement->stripe_subscription_id === null) {
             if ($agreement->stripe_checkout_id === null) {
                 throw new RuntimeException('Commercial Stripe Checkout reservation is not yet bound.');
             }
             $checkout = $stripe->get('checkout/sessions/' . rawurlencode($agreement->stripe_checkout_id));
-            if (! $checkout->successful() || $checkout->json('livemode') !== false
+            if (! $checkout->successful() || $checkout->json('livemode') !== self::liveMode()
                 || $checkout->json('subscription') !== $subscription || $checkout->json('customer') !== $customer
                 || $checkout->json('invoice') !== $invoiceId || $checkout->json('status') !== 'complete'
-                || $checkout->json('payment_status') !== 'paid') {
+                || $checkout->json('payment_status') !== 'paid' || (self::liveMode()
+                    && ($checkout->json('id') !== $agreement->stripe_checkout_id || $checkout->json('mode') !== 'subscription'
+                        || $checkout->json('client_reference_id') !== $agreementId
+                        || $checkout->json('metadata.' . self::AGREEMENT_METADATA) !== $agreementId))) {
                 throw new RuntimeException('Commercial Stripe invoice does not match its Checkout session.');
             }
             if ($agreement->source_quote_id !== null) {
                 $quote = DB::table('iq_checkout_quotes')->where('id', $agreement->source_quote_id)
                     ->where('tenant_id', $agreement->tenant_id)->firstOrFail();
+                if (self::liveMode()) {
+                    if (! in_array($quote->price_schedule, ['founding', 'regular'], true)
+                        || $quote->checkout_closed_at !== null || (int) $quote->checkout_authorized_at <= 0
+                        || (int) $quote->checkout_authorized_at >= (int) $quote->expires_at) {
+                        throw new RuntimeException('The settled Checkout lacks an authorized price schedule.');
+                    }
+                    $eligibility['price_schedule'] = $quote->price_schedule;
+                }
                 if ($invoice['amount_paid'] < (int) $quote->amount || data_get($line, 'amount') !== (int) $quote->amount) {
                     throw new RuntimeException('Commercial payment did not settle the quoted amount.');
                 }
@@ -443,7 +595,7 @@ final class CommercialStripeBilling
             'last_paid_invoice_id' => $invoiceId,
             'paid_through' => $end,
             'stripe_checkout_url' => null,
-        ] + $recovery);
+        ] + $recovery + $eligibility);
         if ($scheduled !== null) {
             DB::table('iq_billing_changes')->where('id', $scheduled)->update(['state' => 'succeeded', 'stripe_invoice_id' => $invoiceId]);
         }
@@ -664,7 +816,7 @@ final class CommercialStripeBilling
                 }
                 $ended = $stripe->withHeader('Idempotency-Key', 'foomake-alignment-cutoff-' . $alignment->id)
                     ->post($schedulePath . '/cancel', ['invoice_now' => 'false', 'prorate' => 'false']);
-                if (! $ended->successful() || $ended->json('livemode') !== false || $ended->json('status') !== 'canceled'
+                if (! $ended->successful() || $ended->json('livemode') !== self::liveMode() || $ended->json('status') !== 'canceled'
                     || $ended->json('id') !== $alignment->stripe_schedule_id || $ended->json('customer') !== $agreement->stripe_customer_id) {
                     return 'deferred';
                 }
@@ -710,7 +862,7 @@ final class CommercialStripeBilling
         $subscription = data_get($invoice, 'parent.subscription_details.subscription') ?? $invoice['subscription'] ?? null;
         $line = data_get($invoice, 'lines.data.0');
 
-        return ($invoice['livemode'] ?? null) === false && ($invoice['id'] ?? null) === $agreement->renewal_failure_invoice_id
+        return ($invoice['livemode'] ?? null) === self::liveMode() && ($invoice['id'] ?? null) === $agreement->renewal_failure_invoice_id
             && ($invoice['customer'] ?? null) === $agreement->stripe_customer_id && $subscription === $agreement->stripe_subscription_id
             && (($invoice['billing_reason'] ?? null) === 'subscription_cycle' || $this->isScheduledChangeInvoice($agreement, $invoice['id']))
             && ($invoice['currency'] ?? null) === $agreement->currency
@@ -762,7 +914,7 @@ final class CommercialStripeBilling
         }
         $pending = false;
         foreach ($payments->json('data') as $payment) {
-            if (($payment['livemode'] ?? null) !== false || ($payment['invoice'] ?? null) !== $agreement->renewal_failure_invoice_id) {
+            if (($payment['livemode'] ?? null) !== self::liveMode() || ($payment['invoice'] ?? null) !== $agreement->renewal_failure_invoice_id) {
                 return 'unknown';
             }
             if (($payment['status'] ?? null) === 'canceled') {
@@ -770,7 +922,7 @@ final class CommercialStripeBilling
             }
             $intent = data_get($payment, 'payment.payment_intent');
             if (data_get($payment, 'payment.type') !== 'payment_intent' || ! is_array($intent)
-                || ($intent['livemode'] ?? null) !== false || ($intent['customer'] ?? null) !== $agreement->stripe_customer_id) {
+                || ($intent['livemode'] ?? null) !== self::liveMode() || ($intent['customer'] ?? null) !== $agreement->stripe_customer_id) {
                 return 'unknown';
             }
             if (! in_array($intent['status'] ?? null, ['requires_payment_method', 'canceled'], true)) {
@@ -784,7 +936,7 @@ final class CommercialStripeBilling
     /** Check provider mode, agreement metadata and ownership before and after cancellation. */
     private function matchesCutoffSubscription(mixed $subscription, object $agreement): bool
     {
-        return is_array($subscription) && ($subscription['livemode'] ?? null) === false
+        return is_array($subscription) && ($subscription['livemode'] ?? null) === self::liveMode()
             && ($subscription['id'] ?? null) === $agreement->stripe_subscription_id
             && ($subscription['customer'] ?? null) === $agreement->stripe_customer_id
             && ($subscription['latest_invoice'] ?? null) === $agreement->renewal_failure_invoice_id
@@ -848,7 +1000,7 @@ final class CommercialStripeBilling
             $row = $payments->json('data.0');
             $intentId = data_get($row, 'payment.payment_intent');
             if ($payments->json('has_more') !== false || count((array) $payments->json('data')) !== 1
-                || ($row['invoice'] ?? null) !== $invoiceId || ($row['livemode'] ?? null) !== false
+                || ($row['invoice'] ?? null) !== $invoiceId || ($row['livemode'] ?? null) !== self::liveMode()
                 || ($row['status'] ?? null) !== 'paid' || ($row['currency'] ?? null) !== $payment->currency
                 || ($row['amount_paid'] ?? null) !== (int) $payment->amount_paid || data_get($row, 'payment.type') !== 'payment_intent'
                 || ! is_string($intentId) || ! str_starts_with($intentId, 'pi_')) {
@@ -858,11 +1010,11 @@ final class CommercialStripeBilling
             if (! $intent->successful()) {
                 return 'deferred';
             }
-            if ($intent->json('id') !== $intentId || $intent->json('livemode') !== false || $intent->json('status') !== 'succeeded'
+            if ($intent->json('id') !== $intentId || $intent->json('livemode') !== self::liveMode() || $intent->json('status') !== 'succeeded'
                 || $intent->json('customer') !== $invoice->json('customer') || $intent->json('currency') !== $payment->currency
                 || $intent->json('amount_received') !== (int) $payment->amount_paid
                 || $intent->json('latest_charge.payment_intent') !== $intentId
-                || $intent->json('latest_charge.livemode') !== false || $intent->json('latest_charge.disputed') !== false
+                || $intent->json('latest_charge.livemode') !== self::liveMode() || $intent->json('latest_charge.disputed') !== false
                 || $intent->json('latest_charge.captured') !== true
                 || $intent->json('latest_charge.amount_captured') !== (int) $payment->amount_paid) {
                 return $review('charge_unconfirmed_or_disputed');
@@ -889,7 +1041,7 @@ final class CommercialStripeBilling
             $refundId = data_get($note, 'refunds.0.refund');
             $noteId = $note['id'] ?? null;
             if (! is_string($noteId) || ! str_starts_with($noteId, 'cn_') || ($payment->credit_note_id && $payment->credit_note_id !== $noteId)
-                || ($note['livemode'] ?? null) !== false || ($note['status'] ?? null) !== 'issued'
+                || ($note['livemode'] ?? null) !== self::liveMode() || ($note['status'] ?? null) !== 'issued'
                 || ($note['invoice'] ?? null) !== $invoiceId || ($note['customer'] ?? null) !== $invoice->json('customer')
                 || ($note['currency'] ?? null) !== $payment->currency || ($note['total'] ?? null) !== (int) $payment->amount_paid
                 || ($note['post_payment_amount'] ?? null) !== (int) $payment->amount_paid
@@ -920,8 +1072,8 @@ final class CommercialStripeBilling
     /** Require exact provider linkage and an unambiguous, untaxed full collection before issuing a credit. */
     private function matchesReimbursement(object $payment, mixed $invoice, mixed $subscription): bool
     {
-        return is_array($invoice) && is_array($subscription) && ($invoice['livemode'] ?? null) === false
-            && ($subscription['livemode'] ?? null) === false && ($invoice['id'] ?? null) === $payment->invoice_id
+        return is_array($invoice) && is_array($subscription) && ($invoice['livemode'] ?? null) === self::liveMode()
+            && ($subscription['livemode'] ?? null) === self::liveMode() && ($invoice['id'] ?? null) === $payment->invoice_id
             && (data_get($invoice, 'parent.subscription_details.subscription') ?? ($invoice['subscription'] ?? null)) === $payment->subscription_id
             && ($subscription['id'] ?? null) === $payment->subscription_id && ($subscription['status'] ?? null) === 'canceled'
             && ($subscription['ended_at'] ?? $subscription['canceled_at'] ?? null) === (int) $payment->canceled_at
@@ -966,8 +1118,11 @@ final class CommercialStripeBilling
             || data_get($current, 'current_period_end') !== (int) $agreement->paid_through) {
             throw new RuntimeException('Stripe must reconcile the existing subscription before changing it.');
         }
+        if (self::liveMode() && ! in_array($agreement->price_schedule, ['founding', 'regular'], true)) {
+            throw new RuntimeException('The subscription price schedule is not verified.');
+        }
         $price = $interval === $agreement->interval ? $agreement->price_id
-            : $this->quote($agreement->currency, $interval, $quantity)['price_id'];
+            : $this->quote($agreement->currency, $interval, $quantity, $agreement->price_schedule ?? null)['price_id'];
         $terms = [
             'subscription' => $agreement->stripe_subscription_id, 'customer' => $agreement->stripe_customer_id,
             'prior_invoice' => $agreement->last_paid_invoice_id, 'prior_price' => $agreement->price_id,
@@ -987,7 +1142,7 @@ final class CommercialStripeBilling
                 'customer' => $terms['customer'], 'preview_mode' => 'recurring', 'automatic_tax' => ['enabled' => $automaticTax ? 'true' : 'false'],
                 'subscription_details' => ['items' => [['price' => $price, 'quantity' => $quantity]]],
             ]);
-            if (! $projected->successful() || $projected->json('livemode') !== false
+            if (! $projected->successful() || $projected->json('livemode') !== self::liveMode()
                 || $projected->json('customer') !== $terms['customer'] || $projected->json('currency') !== $terms['currency']) {
                 throw new RuntimeException('Stripe could not verify the next recurring invoice.');
             }
@@ -1075,7 +1230,7 @@ final class CommercialStripeBilling
     /** Verify a Stripe alignment or recurring preview uses the intended subscription's customer and currency. */
     private function alignmentInvoiceAmounts(mixed $invoice, object $agreement): array
     {
-        if (! is_array($invoice) || ($invoice['livemode'] ?? null) !== false || ($invoice['customer'] ?? null) !== $agreement->stripe_customer_id
+        if (! is_array($invoice) || ($invoice['livemode'] ?? null) !== self::liveMode() || ($invoice['customer'] ?? null) !== $agreement->stripe_customer_id
             || ($invoice['currency'] ?? null) !== $agreement->currency) {
             throw new RuntimeException('Stripe did not confirm the renewal alignment amounts.');
         }
@@ -1165,7 +1320,7 @@ final class CommercialStripeBilling
                 $query->update(['stripe_invoice_id' => $invoiceId]);
             }
             $invoice = $stripe->get('invoices/' . rawurlencode($invoiceId));
-            if (! $invoice->successful() || $invoice->json('id') !== $invoiceId || $invoice->json('livemode') !== false
+            if (! $invoice->successful() || $invoice->json('id') !== $invoiceId || $invoice->json('livemode') !== self::liveMode()
                 || $invoice->json('customer') !== $terms['customer'] || $invoice->json('currency') !== $terms['currency']
                 || ($invoice->json('parent.subscription_details.subscription') ?? $invoice->json('subscription')) !== $terms['subscription']
                 || $invoice->json('billing_reason') !== 'subscription_update') {
@@ -1753,7 +1908,7 @@ final class CommercialStripeBilling
     private function assertAnnualInvoice(array $row, object $agreement): void
     {
         if (! is_string($row['id'] ?? null) || ! str_starts_with($row['id'], 'in_')
-            || ($row['livemode'] ?? null) !== false || ($row['status'] ?? null) !== 'paid'
+            || ($row['livemode'] ?? null) !== self::liveMode() || ($row['status'] ?? null) !== 'paid'
             || ($row['paid_out_of_band'] ?? false) !== false || ($row['customer'] ?? null) !== $agreement->stripe_customer_id
             || (data_get($row, 'parent.subscription_details.subscription') ?? ($row['subscription'] ?? null)) !== $agreement->stripe_subscription_id
             || ($row['currency'] ?? null) !== $agreement->currency || ! is_int($row['amount_paid'] ?? null) || $row['amount_paid'] <= 0
@@ -1808,7 +1963,7 @@ final class CommercialStripeBilling
         $payments = $stripe->get('invoice_payments', ['invoice' => $invoice['id'], 'status' => 'paid', 'limit' => 2]);
         $id = $payments->json('data.0.payment.payment_intent');
         if (! $payments->successful() || $payments->json('has_more') !== false || count((array) $payments->json('data')) !== 1
-            || $payments->json('data.0.invoice') !== $invoice['id'] || $payments->json('data.0.livemode') !== false
+            || $payments->json('data.0.invoice') !== $invoice['id'] || $payments->json('data.0.livemode') !== self::liveMode()
             || $payments->json('data.0.status') !== 'paid' || $payments->json('data.0.currency') !== $agreement->currency
             || $payments->json('data.0.payment.type') !== 'payment_intent' || $payments->json('data.0.amount_paid') !== $invoice['amount_paid']
             || ! is_string($id) || ! str_starts_with($id, 'pi_')) {
@@ -1818,10 +1973,10 @@ final class CommercialStripeBilling
         $charge = $intent->json('latest_charge.id');
         $prior = $intent->json('latest_charge.amount_refunded');
         $credited = $invoice['post_payment_credit_notes_amount'] ?? null;
-        if (! $intent->successful() || $intent->json('id') !== $id || $intent->json('livemode') !== false
+        if (! $intent->successful() || $intent->json('id') !== $id || $intent->json('livemode') !== self::liveMode()
             || $intent->json('customer') !== $agreement->stripe_customer_id || $intent->json('currency') !== $agreement->currency
             || $intent->json('status') !== 'succeeded' || $intent->json('amount_received') !== $invoice['amount_paid']
-            || $intent->json('latest_charge.payment_intent') !== $id || $intent->json('latest_charge.livemode') !== false
+            || $intent->json('latest_charge.payment_intent') !== $id || $intent->json('latest_charge.livemode') !== self::liveMode()
             || $intent->json('latest_charge.captured') !== true || $intent->json('latest_charge.disputed') !== false
             || $intent->json('latest_charge.amount_captured') !== $invoice['amount_paid'] || ! is_int($prior) || $prior < 0
             || $prior > $invoice['amount_paid'] || ! is_int($credited) || $credited < 0 || ($credited !== 0 && $credited !== $prior)
@@ -1864,7 +2019,7 @@ final class CommercialStripeBilling
     /** Compare the exact Stripe credit-note amount before and after the confirmed action. */
     private function matchesAnnualCredit(mixed $credit, string $invoiceId, object $agreement, int $amount, int $tax, array $taxLines = []): bool
     {
-        return is_array($credit) && ($credit['livemode'] ?? null) === false
+        return is_array($credit) && ($credit['livemode'] ?? null) === self::liveMode()
             && ($credit['invoice'] ?? null) === $invoiceId && ($credit['customer'] ?? null) === $agreement->stripe_customer_id
             && ($credit['currency'] ?? null) === $agreement->currency && ($credit['total'] ?? null) === $amount
             && ($credit['post_payment_amount'] ?? null) === $amount && ($credit['pre_payment_amount'] ?? 0) === 0
@@ -2071,7 +2226,7 @@ final class CommercialStripeBilling
 
         return $subscriptions->successful() && $subscriptions->json('has_more') === false && count((array) $subscriptions->json('data')) === 1
             && $subscriptions->json('data.0.id') === $agreement->stripe_subscription_id
-            && $subscriptions->json('data.0.customer') === $customer && $subscriptions->json('data.0.livemode') === false
+            && $subscriptions->json('data.0.customer') === $customer && $subscriptions->json('data.0.livemode') === self::liveMode()
             && $invoices->successful() && $invoices->json('has_more') === false && $invoices->json('data') === [];
     }
 
@@ -2082,8 +2237,8 @@ final class CommercialStripeBilling
             'limit' => 2, 'expand' => ['data.payment.payment_intent']]);
         $intent = $payments->json('data.0.payment.payment_intent');
         if ($payments->successful() && $payments->json('has_more') === false && count((array) $payments->json('data')) === 1
-            && $payments->json('data.0.invoice') === $invoiceId && $payments->json('data.0.livemode') === false
-            && is_array($intent) && ($intent['livemode'] ?? null) === false && ($intent['customer'] ?? null) === $customer
+            && $payments->json('data.0.invoice') === $invoiceId && $payments->json('data.0.livemode') === self::liveMode()
+            && is_array($intent) && ($intent['livemode'] ?? null) === self::liveMode() && ($intent['customer'] ?? null) === $customer
             && in_array($intent['status'] ?? null, ['requires_action', 'requires_payment_method'], true)) {
             return 'action_required';
         }
@@ -2252,7 +2407,7 @@ final class CommercialStripeBilling
     {
         $invoiceId = $invoice['id'] ?? null;
         if (! is_string($invoiceId) || ! str_starts_with($invoiceId, 'in_') || $invoiceId === $terms['prior_invoice']
-            || ($invoice['livemode'] ?? null) !== false || ($invoice['customer'] ?? null) !== $agreement->stripe_customer_id
+            || ($invoice['livemode'] ?? null) !== self::liveMode() || ($invoice['customer'] ?? null) !== $agreement->stripe_customer_id
             || ($invoice['currency'] ?? null) !== $agreement->currency
             || (data_get($invoice, 'parent.subscription_details.subscription') ?? ($invoice['subscription'] ?? null)) !== $agreement->stripe_subscription_id
             || $agreement->stripe_subscription_id !== $terms['subscription'] || ($invoice['billing_reason'] ?? null) !== 'subscription_update'
@@ -2271,7 +2426,7 @@ final class CommercialStripeBilling
     /** Scope both Stripe schedule requests to the original subscription. */
     private function matchesBillingSchedule(mixed $schedule, array $terms): bool
     {
-        return is_array($schedule) && ($schedule['livemode'] ?? null) === false && ($schedule['status'] ?? null) === 'active'
+        return is_array($schedule) && ($schedule['livemode'] ?? null) === self::liveMode() && ($schedule['status'] ?? null) === 'active'
             && ($schedule['customer'] ?? null) === $terms['customer'] && ($schedule['subscription'] ?? null) === $terms['subscription'];
     }
 
@@ -2283,7 +2438,7 @@ final class CommercialStripeBilling
     private function projectScheduledTerms(PendingRequest $stripe, object $agreement, array $invoice): ?string
     {
         $subscription = data_get($invoice, 'parent.subscription_details.subscription') ?? ($invoice['subscription'] ?? null);
-        if (($invoice['livemode'] ?? null) !== false
+        if (($invoice['livemode'] ?? null) !== self::liveMode()
             || ! in_array($invoice['billing_reason'] ?? null, ['subscription_cycle', 'subscription_update'], true)
             || $subscription !== $agreement->stripe_subscription_id || ($invoice['customer'] ?? null) !== $agreement->stripe_customer_id) {
             return null;
@@ -2341,7 +2496,7 @@ final class CommercialStripeBilling
     private function matchesChangeSubscription(mixed $subscription, object $agreement): bool
     {
         return is_array($subscription) && ($subscription['id'] ?? null) === $agreement->stripe_subscription_id
-            && ($subscription['livemode'] ?? null) === false && ($subscription['customer'] ?? null) === $agreement->stripe_customer_id
+            && ($subscription['livemode'] ?? null) === self::liveMode() && ($subscription['customer'] ?? null) === $agreement->stripe_customer_id
             && data_get($subscription, 'metadata.' . self::AGREEMENT_METADATA) === $agreement->id
             && data_get($subscription, 'items.has_more') === false && count((array) data_get($subscription, 'items.data')) === 1;
     }
@@ -2376,7 +2531,7 @@ final class CommercialStripeBilling
     {
         $preview = $stripe->post('invoices/create_preview', ['subscription' => $terms['subscription'],
             'subscription_details' => $this->stripeChangeTerms($terms, $prorationAt)]);
-        if (! $preview->successful() || $preview->json('livemode') !== false || $preview->json('customer') !== $terms['customer']
+        if (! $preview->successful() || $preview->json('livemode') !== self::liveMode() || $preview->json('customer') !== $terms['customer']
             || $preview->json('currency') !== $terms['currency'] || ! is_int($preview->json('amount_due'))
             || $preview->json('amount_due') <= 0) {
             throw new RuntimeException('Stripe could not produce a positive, fully scoped charge preview.');
@@ -2468,7 +2623,7 @@ final class CommercialStripeBilling
             foreach ($rows as $order => $row) {
                 $id = $row['id'] ?? null;
                 if (! is_string($id) || ! str_starts_with($id, 'in_') || ! is_int($row['created'] ?? null)
-                    || ($row['livemode'] ?? null) !== false || ($row['customer'] ?? null) !== $sources[$subscription]->customer
+                    || ($row['livemode'] ?? null) !== self::liveMode() || ($row['customer'] ?? null) !== $sources[$subscription]->customer
                     || (data_get($row, 'parent.subscription_details.subscription') ?? ($row['subscription'] ?? null)) !== $subscription) {
                     throw new RuntimeException('An unexpected Stripe invoice crossed the commercial boundary.');
                 }
@@ -2531,7 +2686,7 @@ final class CommercialStripeBilling
             ->where('product_id', 'foomake-referrals-pro')->whereNotNull('stripe_subscription_id')->firstOrFail();
         $subscription = $stripe->withHeader('Idempotency-Key', 'foomake-commercial-nonrenewal-' . $agreement->id)
             ->post('subscriptions/' . rawurlencode($agreement->stripe_subscription_id), ['cancel_at_period_end' => 'true']);
-        if (! $subscription->successful() || $subscription->json('livemode') !== false
+        if (! $subscription->successful() || $subscription->json('livemode') !== self::liveMode()
             || $subscription->json('id') !== $agreement->stripe_subscription_id
             || $subscription->json('customer') !== $agreement->stripe_customer_id
             || $subscription->json('cancel_at_period_end') !== true) {
@@ -2540,13 +2695,52 @@ final class CommercialStripeBilling
         DB::table('commercial_billing_agreements')->where('id', $agreement->id)->update(['cancel_at_period_end' => true]);
     }
 
+    /** Project provider-confirmed paid-through cancellation without changing settled terms. */
+    public function reconcileLiveNonrenewal(string $agreementId, string $subscriptionId): void
+    {
+        $query = DB::table('commercial_billing_agreements')->where('id', $agreementId)
+            ->where('stripe_subscription_id', $subscriptionId)->whereNotNull('price_schedule')->whereNotNull('paid_through');
+        DB::transaction(function () use ($query, $agreementId, $subscriptionId): void {
+            $agreement = $query->lockForUpdate()->first();
+            if (! $agreement || $agreement->renewal_cutoff_canceled_at !== null) {
+                return;
+            }
+            $reply = $this->stripe()->get('subscriptions/' . rawurlencode($subscriptionId));
+            if (! $reply->successful() || $reply->json('livemode') !== true || $reply->json('id') !== $subscriptionId
+                || $reply->json('metadata.' . self::AGREEMENT_METADATA) !== $agreementId
+                || $reply->json('customer') !== $agreement->stripe_customer_id) {
+                throw new RuntimeException('Stripe could not verify the commercial subscription.');
+            }
+            $end = $reply->json('ended_at');
+            $paidThrough = (int) $agreement->paid_through;
+            if ($reply->json('status') === 'canceled' && is_int($end) && $end >= $paidThrough && $end <= now()->timestamp
+                && $agreement->renewal_failure_invoice_id === null) {
+                $query->update(['cancel_at_period_end' => true, 'renewal_cutoff_canceled_at' => $end, 'renewal_payment_pending' => false]);
+            } elseif ($reply->json('status') === 'active' && is_bool($reply->json('cancel_at_period_end'))
+                && ($reply->json('cancel_at') === null || $reply->json('cancel_at') === $paidThrough)) {
+                $query->update(['cancel_at_period_end' => $reply->json('cancel_at_period_end')]);
+            }
+        }, 3);
+    }
+
     /** Open the restricted test portal for the tenant's reconciled Stripe customer. */
     public function openPortal(Tenant $tenant, ?string $idempotency = null): string
     {
         $stripe = $this->stripe();
-        $configuration = (string) config('services.stripe.commercial_test_portal');
+        $configuration = (string) config(self::liveMode() ? 'services.stripe.commercial_live_portal' : 'services.stripe.commercial_test_portal');
         if (! str_starts_with($configuration, 'bpc_')) {
             throw new RuntimeException('Commercial Stripe test portal is not configured.');
+        }
+        if (self::liveMode()) {
+            $settings = $stripe->get('billing_portal/configurations/' . rawurlencode($configuration));
+            $canCancel = $settings->json('features.subscription_cancel.enabled');
+            if (! $settings->successful() || $settings->json('livemode') !== true || $settings->json('active') !== true
+                || $settings->json('features.subscription_update.enabled') !== false
+                || ($canCancel !== false && ($canCancel !== true
+                    || $settings->json('features.subscription_cancel.mode') !== 'at_period_end'
+                    || $settings->json('features.subscription_cancel.proration_behavior') !== 'none'))) {
+                throw new RuntimeException('The production billing portal permits unapproved subscription changes.');
+            }
         }
         $agreement = DB::table('commercial_billing_agreements')->where('tenant_id', $tenant->id)
             ->where('product_id', 'foomake-referrals-pro')->whereNotNull('stripe_customer_id')->firstOrFail();
@@ -2562,7 +2756,7 @@ final class CommercialStripeBilling
             'return_url' => $this->billingReturnUrl(),
         ]);
         $url = $portal->json('url');
-        if (! $portal->successful() || $portal->json('livemode') !== false
+        if (! $portal->successful() || $portal->json('livemode') !== self::liveMode()
             || $portal->json('customer') !== $agreement->stripe_customer_id || ! is_string($url)
             || parse_url($url, PHP_URL_SCHEME) !== 'https' || parse_url($url, PHP_URL_HOST) !== 'billing.stripe.com') {
             throw new RuntimeException('Stripe did not return a verified test portal session.');
@@ -2577,13 +2771,12 @@ final class CommercialStripeBilling
         return rtrim((string) config('app.url'), '/') . route('admin.index', ['tab' => 'billing'], absolute: false);
     }
 
-    /** Use the existing Stripe account credentials and reject live mode before sending any request. */
+    /** Use only the configured Stripe mode and existing account credentials. */
     private function stripe(): PendingRequest
     {
         $key = (string) config('services.stripe.secret');
-        if (! app()->environment(['local', 'testing']) || ! preg_match('/^(?:sk|rk)_test_/', $key)
-            || ! is_array(json_decode((string) config('services.stripe.commercial_test_prices'), true))) {
-            throw new RuntimeException('Commercial Stripe rehearsal requires configured test credentials and test prices.');
+        if (! self::enabled()) {
+            throw new RuntimeException('Commercial Stripe is unavailable in this runtime.');
         }
 
         return Http::baseUrl('https://api.stripe.com/v1/')->withToken($key)->asForm()

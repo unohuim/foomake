@@ -23,7 +23,7 @@ use RuntimeException;
 /** Test-mode checkout from a verified IQ installation. */
 final class IqCheckoutController extends Controller
 {
-    /** Quote the server-controlled sandbox volume price for the exact quantity. */
+    /** Quote the server-controlled volume price for the exact quantity. */
     public function quote(Request $request, CommercialStripeBilling $billing): JsonResponse
     {
         $human = $this->buyer($request, handoverId: $request->input('handover_id'));
@@ -76,13 +76,15 @@ final class IqCheckoutController extends Controller
         $row = DB::table('iq_checkout_quotes')->where('idempotency_digest', $idempotency)->first();
         if (! $row) {
             try {
-                $price = $billing->quote($currency, $interval, $quantity);
-            } catch (RuntimeException) {
+                $schedule = CommercialStripeBilling::liveMode()
+                    ? app(ReferralsProLaunchCatalog::class)->enrollmentSchedule() : null;
+                $price = $billing->quote($currency, $interval, $quantity, $schedule);
+            } catch (\DomainException | RuntimeException) {
                 return $this->problem('price_unavailable', 503);
             }
             $now = now()->timestamp;
             DB::table('iq_checkout_quotes')->insertOrIgnore([
-                ...$price, ...$beneficiary, 'id' => (string) Str::uuid(), 'tenant_id' => $human->tenant_id,
+                ...$price, ...$beneficiary, 'price_schedule' => $schedule, 'id' => (string) Str::uuid(), 'tenant_id' => $human->tenant_id,
                 'user_id' => $human->user_id, 'installation_uuid' => $human->installation_uuid,
                 'installation_id' => $human->authorized_installation_id,
                 'currency' => $currency, 'quantity' => $quantity, 'interval' => $interval,
@@ -142,6 +144,11 @@ final class IqCheckoutController extends Controller
             if ($session->sensitive_consumed_at !== null) {
                 return hash_equals($session->sensitive_idempotency, $idempotency) ? $row : null;
             }
+            if (CommercialStripeBilling::liveMode()) {
+                if (! app(ReferralsProLaunchCatalog::class)->authorizeCheckout($row, $now)) {
+                    return null;
+                }
+            }
             DB::table('iq_human_sessions')->where('challenge_id', $session->challenge_id)->update([
                 'sensitive_consumed_at' => $now, 'sensitive_idempotency' => $idempotency,
             ]);
@@ -158,7 +165,7 @@ final class IqCheckoutController extends Controller
         try {
             $url = $billing->start(Tenant::query()->findOrFail($quote->tenant_id), $quote->currency,
                 $quote->interval, (int) $quote->quantity, $quote);
-        } catch (RuntimeException) {
+        } catch (\Illuminate\Http\Client\ConnectionException | RuntimeException) {
             return $this->problem('checkout_unavailable', 409);
         }
 
@@ -195,7 +202,8 @@ final class IqCheckoutController extends Controller
         if (! $agreement) {
             return $this->problem('not_found', 404);
         }
-        if ($quote->handover_id !== null && $agreement->paid_through === null && $agreement->stripe_checkout_id !== null) {
+        if (($quote->handover_id !== null || $quote->price_schedule !== null)
+            && $agreement->paid_through === null && $agreement->stripe_checkout_id !== null) {
             try {
                 $progress = $billing->handoverCheckoutProgress($agreement->id, $agreement->stripe_checkout_id);
             } catch (\RuntimeException) {
@@ -216,10 +224,11 @@ final class IqCheckoutController extends Controller
         return $this->result(['id' => $id, 'state' => $agreement->paid_through === null ? 'pending' : 'succeeded']);
     }
 
-    /** Verify a current human administrator and the installation context for sandbox checkout. */
+    /** Verify the human and installation, with a separate switch for new live orders. */
     private function buyer(Request $request, bool $status = false, mixed $handoverId = null): ?object
     {
-        if (! app()->environment(['testing', 'local'])) {
+        if (! app()->environment(['testing', 'local']) && ! (CommercialStripeBilling::liveMode()
+            && ($status || CommercialStripeBilling::liveSalesEnabled()))) {
             return null;
         }
         $human = IqHumanSession::administrator($request);

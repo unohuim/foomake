@@ -321,21 +321,22 @@ final class IqInstallationEnrollmentController extends Controller
         return $this->result($data);
     }
 
-    /** Issue a test-signed lease for the verified installation and its own paid assignment. */
+    /** Issue a signed lease for the verified installation and its own paid assignment. */
     public function entitlement(Request $request, IqPublisherTrustController $trust): JsonResponse
     {
         // A replacement can only take effect before or after this receipt is authorized.
-        return DB::transaction(fn () => $this->sandboxReceipt($request, $trust), 3);
+        return DB::transaction(fn () => $this->signedReceipt($request, $trust), 3);
     }
 
     /** Serialize lease signing against recovery or revocation of the authenticated connection. */
-    private function sandboxReceipt(Request $request, IqPublisherTrustController $trust): JsonResponse
+    private function signedReceipt(Request $request, IqPublisherTrustController $trust): JsonResponse
     {
-        if (! app()->environment(['testing', 'local'])
-            || ! preg_match('/^(?:sk|rk)_test_/', (string) config('services.stripe.secret'))) {
+        $live = CommercialStripeBilling::liveMode();
+        if (! $live && (! app()->environment(['testing', 'local'])
+            || ! preg_match('/^(?:sk|rk)_test_/', (string) config('services.stripe.secret')))) {
             return $this->problem('forbidden', 403);
         }
-        $verifySigner = (string) config('services.iq.publisher_roots.entitlement') !== ''
+        $verifySigner = $live || (string) config('services.iq.publisher_roots.entitlement') !== ''
             || (string) config('services.iq.publisher_roots.release') !== '';
         if ($verifySigner) {
             DB::table('iq_publisher_trust_state')->where('id', 1)->lockForUpdate()->firstOrFail();
@@ -364,13 +365,29 @@ final class IqInstallationEnrollmentController extends Controller
             return $this->result(['status' => 'denied'] + $verified);
         }
         $format = 'foomake-referrals-legacy-v1';
-        $seed = base64_decode((string) config('services.iq.sandbox_receipt_seed'), true);
-        if (! in_array($format, $input->validated()['supported_receipt_versions'], true)
-            || ! function_exists('sodium_crypto_sign_seed_keypair') || ! is_string($seed)
-            || strlen($seed) !== SODIUM_CRYPTO_SIGN_SEEDBYTES) {
+        if (! in_array($format, $input->validated()['supported_receipt_versions'], true)) {
             return $this->problem('receipt_unavailable', 503);
         }
         $end = min($inGrace ? $grace : $paid, $now + 7 * 86400, (int) ($agreement->migration_expires_at ?? PHP_INT_MAX));
+        if ($live) {
+            $online = $trust->productionKey('entitlement');
+            if ($online === null || $online['deadline'] <= $now) {
+                return $this->problem('receipt_unavailable', 503);
+            }
+            $end = min($end, $online['deadline']);
+            $payload = $this->receiptPayload($installation, $now, $end);
+            $signature = $trust->productionSignature($online, $payload);
+            if ($signature === null) {
+                return $this->problem('receipt_unavailable', 503);
+            }
+
+            return $this->receiptResponse($payload, $signature, $format, $inGrace, $now, $end, $grace);
+        }
+        $seed = base64_decode((string) config('services.iq.sandbox_receipt_seed'), true);
+        if (! function_exists('sodium_crypto_sign_seed_keypair') || ! is_string($seed)
+            || strlen($seed) !== SODIUM_CRYPTO_SIGN_SEEDBYTES) {
+            return $this->problem('receipt_unavailable', 503);
+        }
         $pair = sodium_crypto_sign_seed_keypair($seed);
         sodium_memzero($seed);
         try {
@@ -382,10 +399,7 @@ final class IqInstallationEnrollmentController extends Controller
                 }
                 $end = min($end, $keyEnd);
             }
-            $claims = ['product' => 'foomake-referrals-pro', 'site' => rtrim($installation->site_url, '/'),
-                'installation' => $installation->installation_uuid, 'environment' => $installation->environment,
-                'nbf' => $now, 'exp' => $end];
-            $payload = base64_encode(json_encode($claims, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
+            $payload = $this->receiptPayload($installation, $now, $end);
             $key = sodium_crypto_sign_secretkey($pair);
             try {
                 $signature = base64_encode(sodium_crypto_sign_detached($payload, $key));
@@ -396,9 +410,25 @@ final class IqInstallationEnrollmentController extends Controller
             sodium_memzero($pair);
         }
 
+        return $this->receiptResponse($payload, $signature, $format, $inGrace, $now, $end, $grace);
+    }
+
+    /** Serialize the installation-bound receipt in the established IQ format. */
+    private function receiptPayload(object $installation, int $now, int $end): string
+    {
+        $claims = ['product' => 'foomake-referrals-pro', 'site' => rtrim($installation->site_url, '/'),
+            'installation' => $installation->installation_uuid, 'environment' => $installation->environment,
+            'nbf' => $now, 'exp' => $end];
+
+        return base64_encode(json_encode($claims, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
+    }
+
+    /** Return the signed validity and next verification deadline. */
+    private function receiptResponse(string $payload, string $signature, string $format, bool $inGrace, int $now, int $end, int $grace): JsonResponse
+    {
         return $this->result(['status' => $inGrace ? 'grace' : 'active', 'receipt' => $payload . '.' . $signature,
             'receipt_version' => $format, 'valid_until' => $this->time($end),
-            'next_check_at' => $this->time(min($end, $now + 43200))] + $verified
+            'next_check_at' => $this->time(min($end, $now + 43200)), 'verified_at' => $this->time($now)]
             + ($inGrace ? ['grace_ends_at' => $this->time($grace)] : []));
     }
 

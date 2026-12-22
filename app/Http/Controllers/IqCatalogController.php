@@ -76,13 +76,16 @@ final class IqCatalogController extends Controller
         }
         $entry = $product->catalogEntry();
         if ($productId === 'foomake-referrals' && $product->visibility === 'published'
-            && app()->environment(['local', 'testing']) && filled(config('services.stripe.commercial_test_prices'))) {
+            && (CommercialStripeBilling::liveSalesEnabled()
+                || (app()->environment(['local', 'testing']) && filled(config('services.stripe.commercial_test_prices'))))) {
             try {
                 $currency = strtolower($request->query('currency', 'USD'));
-                $entry['prices'] = [...$billing->testPriceTiers($currency, 'month'), ...$billing->testPriceTiers($currency, 'year')];
-            } catch (\DomainException) {
-                return $this->problem('price_unavailable', 'Sandbox pricing is unavailable.', 503);
+                $schedule = CommercialStripeBilling::liveMode() ? app(ReferralsProLaunchCatalog::class)->enrollmentSchedule() : null;
+                $entry['prices'] = [...$billing->priceTiers($currency, 'month', $schedule), ...$billing->priceTiers($currency, 'year', $schedule)];
+            } catch (\DomainException | \RuntimeException | ConnectionException) {
+                return $this->problem('price_unavailable', 'Pricing is currently unavailable.', 503);
             }
+            return response()->json($entry, headers: ['Cache-Control' => 'no-store']);
         }
 
         return response()->json($entry);
@@ -141,9 +144,9 @@ final class IqCatalogController extends Controller
         abort_unless(preg_match('/^[a-f0-9]{64}$/D', $digest) && is_string($token)
             && preg_match('/^[A-Za-z0-9_-]{64}$/D', $token) && hash_equals($digest, hash('sha256', $token)), 403);
         $mode = $request->header('X-Foomake-Catalog-Mode');
-        abort_unless(in_array($mode, ['inspect', 'prepare'], true), 422);
+        abort_unless(in_array($mode, ['inspect', 'prepare', 'readiness'], true), 422);
         try {
-            return response()->json($catalog->prepare($mode === 'prepare'));
+            return response()->json($mode === 'readiness' ? $catalog->inspectReadiness() : $catalog->prepare($mode === 'prepare'));
         } catch (ConnectionException) {
             return response()->json(['message' => 'Stripe is unreachable from the production app.'], 503);
         } catch (DomainException $exception) {

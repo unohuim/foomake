@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace App\Support\Billing;
 
+use App\Http\Controllers\IqPublisherReleaseController;
+use App\Http\Controllers\IqPublisherTrustController;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use DomainException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 /**
  * Prepare the approved Referrals Pro schedule on the existing Stripe seller.
@@ -48,8 +51,103 @@ final class ReferralsProLaunchCatalog
             'preparedAt' => $row->prepared_at,
             'stripeProduct' => $row->stripe_product_id,
             'stripePrices' => json_decode($row->stripe_prices ?? '{}', true, flags: JSON_THROW_ON_ERROR),
-            'salesEnabled' => false,
+            'salesEnabled' => CommercialStripeBilling::liveSalesEnabled(),
         ];
+    }
+
+    /** Probe the live purchase prerequisites without creating provider objects or returning secrets. */
+    public function inspectReadiness(): array
+    {
+        $stripe = $this->stripe();
+        $seller = $this->verifiedSeller($stripe);
+        $row = $this->record($this->manifest());
+        if ($row->seller_id !== $seller['id']) {
+            throw new DomainException('The production seller does not match the prepared catalog.');
+        }
+        $hooks = $stripe->get('webhook_endpoints', ['limit' => 100]);
+        $required = ['invoice.payment_succeeded', 'invoice.payment_failed', 'checkout.session.completed', 'checkout.session.expired',
+            'customer.subscription.updated', 'customer.subscription.deleted'];
+        $hookStatus = $hooks->successful() ? 'events_missing' : 'unavailable';
+        foreach ((array) $hooks->json('data') as $hook) {
+            if (($hook['livemode'] ?? null) !== true || ($hook['status'] ?? null) !== 'enabled'
+                || ($hook['url'] ?? null) !== 'https://foomake.com/billing/stripe/webhook') {
+                continue;
+            }
+            $events = $hook['enabled_events'] ?? [];
+            if (in_array('*', $events, true) || array_diff($required, $events) === []) {
+                $hookStatus = 'configured';
+                break;
+            }
+        }
+        try {
+            IqPublisherReleaseController::privateDisk();
+            $privateVolume = true;
+        } catch (HttpExceptionInterface) {
+            $privateVolume = false;
+        }
+        $trust = app(IqPublisherTrustController::class);
+
+        return [
+            'seller_account_suffix' => substr($seller['id'], -6),
+            'stripe_webhook_events' => $hookStatus,
+            'webhook_signing_configured' => filled(config('services.stripe.webhook_secret')),
+            'commercial_portal_configured' => filled(config('services.stripe.commercial_live_portal')),
+            'private_volume_accessible' => $privateVolume,
+            'entitlement_signer_configured' => $trust->productionKey('entitlement') !== null,
+            'release_signer_configured' => $trust->productionKey('release') !== null,
+            'private_candidates' => DB::table('iq_publisher_releases')->where('product_id', 'foomake-referrals')
+                ->where('status', 'candidate')->count(),
+            'approved_stable' => IqPublisherReleaseController::approvedStable(),
+            'live_billing' => CommercialStripeBilling::liveMode(),
+            'sales_enabled' => CommercialStripeBilling::liveSalesEnabled(),
+        ];
+    }
+
+    /** Read the current offer, taking the enrollment writer's lock during authorization. */
+    public function enrollmentSchedule(bool $lock = false): string
+    {
+        $row = $this->record($this->manifest(), $lock);
+
+        return $row->founding_enrollment ? 'founding' : 'regular';
+    }
+
+    /** Accept a quoted offer once while its enrollment policy still matches. */
+    public function authorizeCheckout(object $quote, int $now): bool
+    {
+        if ($quote->checkout_authorized_at !== null || $quote->checkout_closed_at !== null
+            || (int) $quote->expires_at <= $now || $quote->price_schedule !== $this->enrollmentSchedule(lock: true)) {
+            return false;
+        }
+        $updated = DB::table('iq_checkout_quotes')->where('id', $quote->id)->whereNull('checkout_authorized_at')
+            ->whereNull('checkout_closed_at')->update(['checkout_authorized_at' => $now]);
+        if ($updated === 1) {
+            $quote->checkout_authorized_at = $now;
+        }
+
+        return $updated === 1;
+    }
+
+    /** Resolve exact approved volume prices using only the verified immutable mapping. */
+    public function priceTiers(string $currency, string $interval, string $schedule): array
+    {
+        if (! in_array($currency, ['cad', 'usd'], true) || ! in_array($interval, ['month', 'year'], true)
+            || ! in_array($schedule, ['founding', 'regular'], true)) {
+            throw new DomainException('The requested launch price schedule is unavailable.');
+        }
+        $manifest = $this->manifest();
+        $row = $this->record($manifest);
+        $prices = json_decode($row->stripe_prices ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+        $price = $prices[$currency . '_' . $schedule . '_' . $interval] ?? null;
+        if ($row->prepared_at === null || ! is_string($price) || ! preg_match('/^price_[A-Za-z0-9]+$/D', $price)) {
+            throw new DomainException('The requested launch price has no verified provider reference.');
+        }
+        $code = strtoupper($currency);
+
+        return array_map(static fn (array $tier): array => [
+            'currency' => $code, 'interval' => $interval, 'minimum_sites' => $tier['minimum'],
+            'maximum_sites' => $tier['maximum'], 'unit_amount' => $tier[$code][$schedule][$interval],
+            'price_version' => $price,
+        ], $manifest['tiers']);
     }
 
     /** Record enrollment policy without changing subscriptions or publishing an offer. */
@@ -242,9 +340,10 @@ final class ReferralsProLaunchCatalog
     }
 
     /** Refuse silently altered approved amounts or missing migrations. */
-    private function record(array $manifest): object
+    private function record(array $manifest, bool $lock = false): object
     {
-        $row = DB::table(self::TABLE)->where('revision', $manifest['revision'])->first();
+        $query = DB::table(self::TABLE)->where('revision', $manifest['revision']);
+        $row = ($lock ? $query->lockForUpdate() : $query)->first();
         if (! $row || ! hash_equals($row->manifest_digest, hash('sha256', $this->source()))) {
             throw new DomainException('Run the approved Referrals Pro catalog migration before preparing prices.');
         }

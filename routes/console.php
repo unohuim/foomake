@@ -79,7 +79,7 @@ Artisan::command('billing:reconcile-commercial-grace {agreementId?}', function (
     CommercialStripeBilling $billing,
     ?string $agreementId = null
 ): int {
-    if (! app()->environment(['local', 'testing']) || ! filled(config('services.stripe.commercial_test_prices'))) {
+    if (! CommercialStripeBilling::enabled()) {
         return 0;
     }
     $now = now()->timestamp;
@@ -101,7 +101,7 @@ Artisan::command('billing:reconcile-commercial-grace {agreementId?}', function (
         }
     }
     $this->info(sprintf(
-        'Sandbox cutoff reconciliation. Canceled %d, recovered %d, pending %d, deferred %d, errors %d.',
+        'cutoff reconciliation. Canceled %d, recovered %d, pending %d, deferred %d, errors %d.',
         $canceled,
         $recovered,
         $pending,
@@ -110,9 +110,9 @@ Artisan::command('billing:reconcile-commercial-grace {agreementId?}', function (
     ));
 
     return (int) ($errors > 0);
-})->purpose('Reconcile conclusively unpaid commercial Stripe test renewals.');
+})->purpose('Reconcile conclusively unpaid commercial Stripe renewals.');
 
-if (app()->environment(['local', 'testing'])) {
+if (CommercialStripeBilling::enabled()) {
     Schedule::command('billing:reconcile-commercial-grace')->everyFiveMinutes()->withoutOverlapping();
 }
 
@@ -120,7 +120,7 @@ Artisan::command('billing:reimburse-commercial-cutoff {invoiceId?}', function (
     CommercialStripeBilling $billing,
     ?string $invoiceId = null
 ): int {
-    if (! app()->environment(['local', 'testing']) || ! filled(config('services.stripe.commercial_test_prices'))) {
+    if (! CommercialStripeBilling::enabled()) {
         return 0;
     }
     $payments = DB::table('commercial_cutoff_payment_exceptions')->whereIn('disposition', ['unresolved', 'pending'])
@@ -134,19 +134,20 @@ Artisan::command('billing:reimburse-commercial-cutoff {invoiceId?}', function (
         }
     }
     $this->info(sprintf(
-        'Sandbox cutoff reimbursements. Refunded %d, pending %d, review %d, deferred %d, skipped %d, errors %d.',
+        (CommercialStripeBilling::liveMode() ? 'Live' : 'Sandbox')
+            . ' cutoff reimbursements. Refunded %d, pending %d, review %d, deferred %d, skipped %d, errors %d.',
         ...array_values($counts)
     ));
 
     return (int) ($counts['errors'] > 0);
-})->purpose('Reconcile reimbursements of commercial Stripe test payments collected after cancellation.');
+})->purpose('Reconcile reimbursements of commercial Stripe payments collected after cancellation.');
 
-if (app()->environment(['local', 'testing'])) {
+if (CommercialStripeBilling::enabled()) {
     Schedule::command('billing:reimburse-commercial-cutoff')->everyFiveMinutes()->withoutOverlapping();
 }
 
 Artisan::command('billing:reconcile-commercial-changes', function (CommercialStripeBilling $billing): int {
-    if (! app()->environment(['local', 'testing']) || ! filled(config('services.stripe.commercial_test_prices'))) {
+    if (! CommercialStripeBilling::enabled()) {
         return 0;
     }
     $changes = DB::table('iq_billing_changes')->where(function ($query): void {
@@ -164,12 +165,12 @@ Artisan::command('billing:reconcile-commercial-changes', function (CommercialStr
             $failures++;
         }
     }
-    $this->info(sprintf('Sandbox commercial change reconciliation. Errors %d.', $failures));
+    $this->info(sprintf('commercial change reconciliation. Errors %d.', $failures));
 
     return (int) ($failures > 0);
-})->purpose('Reconcile approved commercial subscription changes with Stripe test mode.');
+})->purpose('Reconcile approved commercial subscription changes with Stripe.');
 
-if (app()->environment(['local', 'testing'])) {
+if (CommercialStripeBilling::enabled()) {
     Schedule::command('billing:reconcile-commercial-changes')->everyMinute()->withoutOverlapping();
 }
 

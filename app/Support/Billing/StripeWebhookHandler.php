@@ -44,16 +44,25 @@ class StripeWebhookHandler
 
         $agreementId = $object['parent']['subscription_details']['metadata'][CommercialStripeBilling::AGREEMENT_METADATA]
             ?? $object['subscription_details']['metadata'][CommercialStripeBilling::AGREEMENT_METADATA] ?? null;
+        $commercialMode = CommercialStripeBilling::enabled()
+            && ($event['livemode'] ?? null) === CommercialStripeBilling::liveMode()
+            && ($object['livemode'] ?? null) === CommercialStripeBilling::liveMode();
         $commercialPayment = in_array($type, ['invoice.payment_succeeded', 'invoice.payment_failed'], true)
-            && is_string($agreementId)
-            && ($event['livemode'] ?? null) === false
-            && ($object['livemode'] ?? null) === false
-            && app()->environment(['local', 'testing']) && filled(config('services.stripe.commercial_test_prices'));
+            && is_string($agreementId) && $commercialMode;
         $expirationAgreement = $object['metadata'][CommercialStripeBilling::AGREEMENT_METADATA] ?? null;
-        if ($type === 'checkout.session.expired' && ($event['livemode'] ?? null) === false
-            && ($object['livemode'] ?? null) === false && is_string($expirationAgreement) && is_string($object['id'] ?? null)
-            && app()->environment(['local', 'testing']) && filled(config('services.stripe.commercial_test_prices'))) {
+        if ($commercialMode && CommercialStripeBilling::liveMode() && is_string($expirationAgreement)
+            && in_array($type, ['checkout.session.completed', 'checkout.session.expired'], true)) {
+            $this->commercialBilling->bindLiveCheckout($object, $expirationAgreement);
+        }
+        if ($type === 'checkout.session.expired' && $commercialMode
+            && is_string($expirationAgreement) && is_string($object['id'] ?? null)) {
             $this->commercialBilling->handoverCheckoutProgress($expirationAgreement, $object['id']);
+
+            return;
+        }
+        if ($commercialMode && CommercialStripeBilling::liveMode() && is_string($expirationAgreement)
+            && is_string($object['id'] ?? null) && in_array($type, ['customer.subscription.updated', 'customer.subscription.deleted'], true)) {
+            $this->commercialBilling->reconcileLiveNonrenewal($expirationAgreement, $object['id']);
 
             return;
         }

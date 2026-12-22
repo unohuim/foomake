@@ -77,6 +77,55 @@ final class IqPublisherTrustController extends Controller
         return null;
     }
 
+    /** Resolve the isolated online public key only while the current keyset authorizes issuance. */
+    public function productionKey(string $purpose): ?array
+    {
+        $signers = config('services.iq.production_signers');
+        $public = $signers[$purpose]['public_key'] ?? null;
+        $path = $signers[$purpose]['socket'] ?? null;
+        if (! app()->environment('production') || ! $this->publicKey($public)
+            || ($signers['entitlement']['public_key'] ?? null) === ($signers['release']['public_key'] ?? null)
+            || ! is_string($path) || ! str_starts_with($path, '/run/foomake-signing/')
+            || $path !== '/run/foomake-signing/' . $purpose . '/sign.sock'
+            || ! @is_readable($path) || @filetype($path) !== 'socket') {
+            return null;
+        }
+        $bytes = base64_decode($public, true);
+        $fingerprint = hash('sha256', $bytes);
+        $deadline = $this->signingKeyDeadline($purpose, $fingerprint, issue: true);
+
+        return $deadline === null ? null : ['public' => $bytes, 'path' => $path, 'deadline' => $deadline, 'fingerprint' => $fingerprint];
+    }
+
+    /** Send exact contract bytes to a local signing identity and verify its reply before use. */
+    public function productionSignature(array $key, string $payload): ?string
+    {
+        if (strlen($payload) > 8192 || ! function_exists('sodium_crypto_sign_verify_detached')) {
+            return null;
+        }
+        $socket = @stream_socket_client('unix://' . $key['path'], $error, $message, 0.5);
+        if (! is_resource($socket)) {
+            return null;
+        }
+        try {
+            stream_set_timeout($socket, 1);
+            $frame = $payload . "\n";
+            if (@fwrite($socket, $frame) !== strlen($frame)) {
+                return null;
+            }
+            $reply = @fgets($socket, 128);
+            $signature = is_string($reply) ? base64_decode(rtrim($reply, "\r\n"), true) : false;
+            if (! is_string($signature) || strlen($signature) !== SODIUM_CRYPTO_SIGN_BYTES
+                || ! sodium_crypto_sign_verify_detached($signature, $payload, $key['public'])) {
+                return null;
+            }
+
+            return base64_encode($signature);
+        } finally {
+            fclose($socket);
+        }
+    }
+
     /** Return only the highest revision as expiration or root mismatch must fail closed. */
     private function latest(string $purpose): ?object
     {

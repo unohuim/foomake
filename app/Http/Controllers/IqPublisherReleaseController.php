@@ -24,6 +24,17 @@ final class IqPublisherReleaseController extends Controller
 
     private const SLUG = 'foomake-referrals-pro';
 
+    /** Only the explicitly approved bytes may open production sales. */
+    public static function approvedStable(): bool
+    {
+        $digest = config('services.iq.approved_stable_digest');
+
+        return is_string($digest) && preg_match('/^[a-f0-9]{64}$/D', $digest)
+            && DB::table('iq_publisher_channels as channel')->join('iq_publisher_releases as release', 'release.id', '=', 'channel.release_id')
+                ->where('channel.product_id', self::PRODUCT)->where('channel.channel', 'stable')
+                ->where('release.product_id', self::PRODUCT)->where('release.status', 'published')->where('release.sha256', $digest)->exists();
+    }
+
     /** Store only validated private candidates, idempotently within the publisher actor. */
     public function store(Request $request, string $productId): JsonResponse
     {
@@ -157,7 +168,9 @@ final class IqPublisherReleaseController extends Controller
     public function moderate(Request $request, string $releaseId): JsonResponse
     {
         Gate::authorize('commercial-publisher-manage');
-        abort_unless(app()->environment(['local', 'testing']) && config('services.iq.allow_release_publication') === true, 503);
+        $production = app()->environment('production');
+        abort_unless($production || (app()->environment(['local', 'testing'])
+            && config('services.iq.allow_release_publication') === true), 503);
         $input = $request->validate([
             'action' => ['required', Rule::in(['publish', 'promote', 'withdraw', 'emergency_publish'])],
             'channel' => ['required_unless:action,withdraw', 'prohibited_if:action,withdraw', Rule::in(['stable', 'beta', 'development'])],
@@ -169,7 +182,7 @@ final class IqPublisherReleaseController extends Controller
         unset($input['password']);
         $key = $this->requestDigest($request, 'moderation');
         $fingerprint = hash('sha256', json_encode([$releaseId, $input], JSON_THROW_ON_ERROR));
-        $id = DB::transaction(function () use ($releaseId, $input, $key, $fingerprint, $request): string {
+        $id = DB::transaction(function () use ($releaseId, $input, $key, $fingerprint, $request, $production): string {
             DB::table('iq_publisher_trust_state')->where('id', 1)->lockForUpdate()->firstOrFail();
             $prior = DB::table('iq_publisher_release_actions')->where('request_digest', $key)->first();
             if ($prior) {
@@ -187,6 +200,13 @@ final class IqPublisherReleaseController extends Controller
             if ($withdraw) {
                 DB::table('iq_publisher_channels')->where('release_id', $releaseId)->delete();
             } else {
+                if ($production) {
+                    $approved = config('services.iq.approved_stable_digest');
+                    $trust = app(IqPublisherTrustController::class);
+                    abort_unless($input['channel'] === 'stable' && is_string($approved)
+                        && hash_equals($release->sha256, $approved) && $trust->productionKey('release')
+                        && $trust->productionKey('entitlement'), 503);
+                }
                 abort_unless($this->storedDigestMatches($release), 409, 'The validated bytes are unavailable.');
                 DB::table('iq_publisher_channels')->upsert([[
                     'product_id' => $release->product_id, 'channel' => $input['channel'], 'release_id' => $releaseId,
