@@ -24,6 +24,7 @@ final class ReferralsProLaunchCatalog
     private const TABLE = 'iq_referrals_launch_catalog';
     private const PRODUCT = 'prod_foomake_referrals_pro';
     private const PURPOSE = 'foomake_referrals_pro';
+    private const PERSISTENCE_MARKER = '_production_persistence_20261222';
     private const WEBHOOK_URL = 'https://foomake.com/billing/stripe/webhook';
     private const WEBHOOK_EVENTS = ['invoice.payment_succeeded', 'invoice.payment_failed', 'checkout.session.completed',
         'checkout.session.expired', 'customer.subscription.updated', 'customer.subscription.deleted'];
@@ -60,12 +61,25 @@ final class ReferralsProLaunchCatalog
     }
 
     /** Compare effective PostgreSQL routes without sending credentials or database identifiers. */
-    public function inspectPersistence(): array
+    public function inspectPersistence(bool $mark = false): array
     {
         $connection = DB::connection();
         $key = (string) config('app.key');
         if ($connection->getDriverName() !== 'pgsql' || $key === '') {
             throw new DomainException('The persistence probe requires PostgreSQL and the application key.');
+        }
+        $inserted = null;
+        if ($mark) {
+            if ($connection->transactionLevel() !== 0 || $connection->getPdo()->inTransaction()) {
+                throw new DomainException('The persistence marker requires a committed write.');
+            }
+            $inserted = $connection->table('iq_wordpress_directory_observations')->insertOrIgnore([
+                'plugin_slug' => self::PERSISTENCE_MARKER,
+                'kind' => 'persistence-probe',
+                'observed_on' => '2026-12-22',
+                'payload' => '{}',
+                'collected_at' => now('UTC'),
+            ]) === 1;
         }
         $fingerprint = static fn (string $label, array $value): string => substr(hash_hmac(
             'sha256', 'fm-persistence:' . $label . ':' . json_encode($value, JSON_THROW_ON_ERROR), $key
@@ -95,11 +109,15 @@ final class ReferralsProLaunchCatalog
                    (SELECT max(observed_on) FROM iq_wordpress_directory_observations
                      WHERE plugin_slug = 'foomake-referrals' AND kind = 'downloads') AS latest_download_day,
                    (SELECT max(observed_on) FROM iq_wordpress_directory_observations
-                     WHERE plugin_slug = 'foomake-referrals' AND kind = 'search') AS latest_keyword_day
+                     WHERE plugin_slug = 'foomake-referrals' AND kind = 'search') AS latest_keyword_day,
+                   (SELECT collected_at FROM iq_wordpress_directory_observations
+                     WHERE plugin_slug = :marker AND kind = 'persistence-probe' AND observed_on = DATE '2026-12-22') AS marker_at
             SQL;
         $routes = [];
         foreach (['read' => $connection->getReadPdo(), 'write' => $connection->getPdo()] as $kind => $pdo) {
-            $row = $pdo->query($sql)->fetch(\PDO::FETCH_ASSOC);
+            $statement = $pdo->prepare($sql);
+            $statement->execute(['marker' => self::PERSISTENCE_MARKER]);
+            $row = $statement->fetch(\PDO::FETCH_ASSOC);
             if (! is_array($row)) {
                 throw new DomainException('PostgreSQL did not return its persistence state.');
             }
@@ -118,6 +136,7 @@ final class ReferralsProLaunchCatalog
                 'directory_scheduled_at' => $row['directory_scheduled_at'],
                 'latest_download_day' => $row['latest_download_day'],
                 'latest_keyword_day' => $row['latest_keyword_day'],
+                'marker_at' => $row['marker_at'],
             ];
         }
         $queue = (string) config('queue.default');
@@ -141,6 +160,7 @@ final class ReferralsProLaunchCatalog
             'queue_database' => ($queueConfig['driver'] ?? null) === 'database'
                 ? ($queueConfig['connection'] ?? $connection->getName()) === $connection->getName() : null,
             'transaction_depth' => $connection->transactionLevel(),
+            'marker_inserted' => $inserted,
             'routes' => $routes,
         ];
     }

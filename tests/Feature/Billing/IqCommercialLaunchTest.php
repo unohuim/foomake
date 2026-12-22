@@ -246,3 +246,33 @@ it('returns masked read and write PostgreSQL evidence without provider calls or 
     expect((array) DB::table('iq_referrals_launch_catalog')->sole())->toBe((array) $before);
     Http::assertNothingSent();
 });
+
+it('commits one isolated marker and observes it from a separate PostgreSQL connection', function (): void {
+    if (DB::connection()->getDriverName() !== 'pgsql') {
+        $this->markTestSkipped('The persistence marker requires PostgreSQL.');
+    }
+    config(['app.key' => 'local-persistence-fixture-key']);
+    $original = DB::getDefaultConnection();
+    config([
+        'database.connections.persistence_writer' => config('database.connections.' . $original),
+        'database.connections.persistence_reader' => config('database.connections.' . $original),
+    ]);
+    $catalog = app(ReferralsProLaunchCatalog::class);
+    try {
+        DB::setDefaultConnection('persistence_writer');
+        $marked = $catalog->inspectPersistence(mark: true);
+        expect($marked['marker_inserted'])->toBeTrue()
+            ->and($marked['routes']['write']['marker_at'])->not->toBeNull();
+        expect($catalog->inspectPersistence(mark: true)['marker_inserted'])->toBeFalse();
+        DB::setDefaultConnection('persistence_reader');
+        $later = $catalog->inspectPersistence();
+        expect($later['routes']['read']['marker_at'])->toBe($marked['routes']['write']['marker_at']);
+        expect(app(App\Support\Inertia\WordPressDirectoryAnalytics::class)->portfolio())->toBe([]);
+    } finally {
+        DB::connection('persistence_writer')->table('iq_wordpress_directory_observations')
+            ->where('plugin_slug', '_production_persistence_20261222')->where('kind', 'persistence-probe')->delete();
+        DB::setDefaultConnection($original);
+        DB::purge('persistence_writer');
+        DB::purge('persistence_reader');
+    }
+});

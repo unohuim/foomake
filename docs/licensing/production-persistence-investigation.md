@@ -18,3 +18,7 @@ Collect the following privately from the deployment operator. Include names or i
 4. Identify the authoritative database with the recovery owner before changing routing or disabling a deployment hook. Preserve current and divergent copies. Verify a current backup and separate restore rehearsal. Then compare the same stored records across separate public requests, the actual supervised worker, a scheduled run and a normal code deployment. Record both catalog and historical download and keyword observations.
 
 Keep live sales closed until those checks pass. A successful manual sync proves collection only. Verify a scheduler-origin run and its retained historical rows separately. Database routing, private storage, signing trust, Stripe billing and the recorded Stable artifact all precede the single launch approval.
+
+## Single committed marker
+
+The optional `persistence-mark` workflow inserts one fixed diagnostic observation in the same PostgreSQL table as directory statistics. Its reserved plugin identifier and record kind cannot appear in the publisher portfolio, totals, keyword history or sync status. A repeat runs an insert-if-absent and cannot overwrite the timestamp. The next HTTP request and the console command read the marker from both configured database routes. Report a missing marker and compare fingerprints before repeating any write. This probe never updates a billing, merchant or existing analytics record.

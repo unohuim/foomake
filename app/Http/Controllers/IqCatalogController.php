@@ -144,11 +144,13 @@ final class IqCatalogController extends Controller
         abort_unless(preg_match('/^[a-f0-9]{64}$/D', $digest) && is_string($token)
             && preg_match('/^[A-Za-z0-9_-]{64}$/D', $token) && hash_equals($digest, hash('sha256', $token)), 403);
         $mode = $request->header('X-Foomake-Catalog-Mode');
-        abort_unless(in_array($mode, ['inspect', 'prepare', 'readiness', 'persistence', 'prepare-billing', 'protect-default-portal'], true), 422);
+        abort_unless(in_array($mode, ['inspect', 'prepare', 'readiness', 'persistence', 'persistence-mark',
+            'prepare-billing', 'protect-default-portal'], true), 422);
         try {
             return response()->json(match ($mode) {
                 'readiness' => $catalog->inspectReadiness(),
                 'persistence' => $catalog->inspectPersistence(),
+                'persistence-mark' => $catalog->inspectPersistence(mark: true),
                 'prepare-billing' => $catalog->prepareBilling(),
                 'protect-default-portal' => $catalog->protectDefaultPortal(),
                 default => $catalog->prepare($mode === 'prepare'),
