@@ -145,7 +145,7 @@ final class IqCatalogController extends Controller
             && preg_match('/^[A-Za-z0-9_-]{64}$/D', $token) && hash_equals($digest, hash('sha256', $token)), 403);
         $mode = $request->header('X-Foomake-Catalog-Mode');
         abort_unless(in_array($mode, ['inspect', 'prepare', 'readiness', 'persistence', 'persistence-mark',
-            'prepare-billing', 'protect-default-portal', 'recovery-preview', 'recover-mappings'], true), 422);
+            'prepare-billing', 'protect-default-portal', 'recovery-preview', 'recover-mappings', 'prepare-commercial-webhook'], true), 422);
         try {
             return response()->json(match ($mode) {
                 'readiness' => $catalog->inspectReadiness(),
@@ -153,6 +153,7 @@ final class IqCatalogController extends Controller
                 'persistence-mark' => $catalog->inspectPersistence(mark: true),
                 'recovery-preview', 'recover-mappings' => $catalog->recoverMappings(apply: $mode === 'recover-mappings'),
                 'prepare-billing' => $catalog->prepareBilling(),
+                'prepare-commercial-webhook' => $catalog->prepareCommercialWebhook(),
                 'protect-default-portal' => $catalog->protectDefaultPortal(),
                 default => $catalog->prepare($mode === 'prepare'),
             });

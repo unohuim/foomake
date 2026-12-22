@@ -53,7 +53,8 @@ final class CommercialStripeBilling
         }
         $trust = app(IqPublisherTrustController::class);
 
-        return $trust->productionKey('entitlement') !== null && $trust->productionKey('release') !== null;
+        return $trust->productionKey('entitlement') !== null && $trust->productionKey('release') !== null
+            && app(ReferralsProLaunchCatalog::class)->commercialWebhookSecret() !== null;
     }
 
     /** Reconcile the exact test Checkout without removing any paid agreement or financial history. */

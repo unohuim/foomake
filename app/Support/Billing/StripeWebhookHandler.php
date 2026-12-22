@@ -26,10 +26,11 @@ class StripeWebhookHandler
     /**
      * Verify and apply the webhook request exactly once per provider event.
      */
-    public function handle(Request $request): void
+    public function handle(Request $request, ?string $commercialSecret = null): void
     {
         $payload = $request->getContent();
-        $this->verifySignature($payload, (string) $request->header('Stripe-Signature'));
+        $this->verifySignature($payload, (string) $request->header('Stripe-Signature'),
+            $commercialSecret ?? (string) config('services.stripe.webhook_secret'));
 
         $event = json_decode($payload, true);
         $eventId = $event['id'] ?? null;
@@ -50,6 +51,12 @@ class StripeWebhookHandler
         $commercialPayment = in_array($type, ['invoice.payment_succeeded', 'invoice.payment_failed'], true)
             && is_string($agreementId) && $commercialMode;
         $expirationAgreement = $object['metadata'][CommercialStripeBilling::AGREEMENT_METADATA] ?? null;
+        if ($commercialSecret !== null && (! CommercialStripeBilling::liveMode() || ! $commercialMode
+            || (! $commercialPayment && ! (is_string($expirationAgreement) && in_array($type, [
+                'checkout.session.completed', 'checkout.session.expired', 'customer.subscription.updated', 'customer.subscription.deleted',
+            ], true))))) {
+            return;
+        }
         if ($commercialMode && CommercialStripeBilling::liveMode() && is_string($expirationAgreement)
             && in_array($type, ['checkout.session.completed', 'checkout.session.expired'], true)) {
             $this->commercialBilling->bindLiveCheckout($object, $expirationAgreement);
@@ -113,10 +120,8 @@ class StripeWebhookHandler
     /**
      * Verify the Stripe timestamp and raw-body signature, allowing overlap signatures.
      */
-    private function verifySignature(string $payload, string $signatureHeader): void
+    private function verifySignature(string $payload, string $signatureHeader, string $secret): void
     {
-        $secret = (string) config('services.stripe.webhook_secret');
-
         if ($secret === '') {
             throw new HttpException(500, 'Stripe webhook secret is not configured.');
         }

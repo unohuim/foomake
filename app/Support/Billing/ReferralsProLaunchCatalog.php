@@ -9,6 +9,7 @@ use App\Http\Controllers\IqPublisherTrustController;
 use App\Support\Inertia\WordPressDirectoryAnalytics;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use DomainException;
@@ -26,6 +27,7 @@ final class ReferralsProLaunchCatalog
     private const PURPOSE = 'foomake_referrals_pro';
     private const PERSISTENCE_MARKER = '_production_persistence_20261222';
     private const WEBHOOK_URL = 'https://foomake.com/billing/stripe/webhook';
+    private const COMMERCIAL_WEBHOOK_URL = 'https://foomake.com/billing/stripe/referrals-webhook';
     private const WEBHOOK_EVENTS = ['invoice.payment_succeeded', 'invoice.payment_failed', 'checkout.session.completed',
         'checkout.session.expired', 'customer.subscription.updated', 'customer.subscription.deleted'];
 
@@ -176,11 +178,8 @@ final class ReferralsProLaunchCatalog
         }
         $hooks = $stripe->get('webhook_endpoints', ['limit' => 100]);
         $hookStatus = $hooks->successful() ? 'events_missing' : 'unavailable';
-        foreach ((array) $hooks->json('data') as $hook) {
-            if (($hook['livemode'] ?? null) !== true || ($hook['status'] ?? null) !== 'enabled'
-                || ($hook['url'] ?? null) !== self::WEBHOOK_URL) {
-                continue;
-            }
+        $enabledHooks = $this->matchingWebhookEndpoints((array) $hooks->json('data'));
+        foreach ($enabledHooks as $hook) {
             $events = $hook['enabled_events'] ?? [];
             if (in_array('*', $events, true) || array_diff(self::WEBHOOK_EVENTS, $events) === []) {
                 $hookStatus = 'configured';
@@ -204,6 +203,8 @@ final class ReferralsProLaunchCatalog
         $nonDefault = array_values(array_filter($portals ?? [], static fn (array $portal): bool => ($portal['is_default'] ?? null) !== true));
         $portal = count($nonDefault) === 1 ? $nonDefault[0] : (count($portals ?? []) === 1 ? $portals[0] : null);
         $portalValid = count($nonDefault) === 1 && $this->matchesPortal($nonDefault[0]);
+        $commercialHook = collect((array) $hooks->json('data'))->first(fn (array $hook): bool =>
+            $this->matchesCommercialWebhook($hook, (string) $row->stripe_webhook_endpoint_id));
 
         return [
             'seller_account_suffix' => substr($seller['id'], -6),
@@ -215,7 +216,9 @@ final class ReferralsProLaunchCatalog
             'directory_latest_success' => $directory['successful']['at'] ?? null,
             'directory_latest_scheduled' => $directory['scheduled']['at'] ?? null,
             'stripe_webhook_events' => $hookStatus,
+            'stripe_matching_webhook_endpoints' => $hooks->successful() ? count($enabledHooks) : null,
             'webhook_signing_configured' => filled(config('services.stripe.webhook_secret')),
+            'commercial_webhook_configured' => $commercialHook !== null && $this->commercialWebhookSecret() !== null,
             'commercial_portal_configured' => $portalValid,
             'portal_registry_count' => $portals === null ? null : count($portals),
             'portal_is_default' => $portal['is_default'] ?? null,
@@ -227,8 +230,17 @@ final class ReferralsProLaunchCatalog
             'portal_cancellation_mode' => data_get($portal, 'features.subscription_cancel.mode'),
             'portal_cancellation_proration' => data_get($portal, 'features.subscription_cancel.proration_behavior'),
             'private_volume_accessible' => $privateVolume,
+            'private_volume_root_configured' => filled(config('filesystems.disks.commercial-private.root')),
             'entitlement_signer_configured' => $trust->productionKey('entitlement') !== null,
             'release_signer_configured' => $trust->productionKey('release') !== null,
+            'production_signer_settings_present' => [
+                'entitlement_root' => filled(config('services.iq.publisher_roots.entitlement')),
+                'release_root' => filled(config('services.iq.publisher_roots.release')),
+                'entitlement_socket' => filled(config('services.iq.production_signers.entitlement.socket')),
+                'release_socket' => filled(config('services.iq.production_signers.release.socket')),
+                'entitlement_public_key' => filled(config('services.iq.production_signers.entitlement.public_key')),
+                'release_public_key' => filled(config('services.iq.production_signers.release.public_key')),
+            ],
             'private_candidates' => DB::table('iq_publisher_releases')->where('product_id', 'foomake-referrals')
                 ->where('status', 'candidate')->count(),
             'approved_stable' => IqPublisherReleaseController::approvedStable(),
@@ -255,6 +267,92 @@ final class ReferralsProLaunchCatalog
             'stripe_webhook_events' => $webhookStatus,
             'sales_enabled' => CommercialStripeBilling::liveSalesEnabled(),
         ];
+    }
+
+    /** Register one commercial endpoint on the existing seller without changing the MRP webhook. */
+    public function prepareCommercialWebhook(): array
+    {
+        $lock = Cache::lock('iq-referrals-live-webhook', 90);
+        if (! $lock->get()) {
+            throw new DomainException('Commercial webhook configuration is already running.');
+        }
+        try {
+            $manifest = $this->manifest();
+            $row = $this->record($manifest);
+            $stripe = $this->stripe();
+            $seller = $this->verifiedSeller($stripe);
+            if ($row->seller_id !== $seller['id'] || $row->prepared_at === null) {
+                throw new DomainException('Verify the approved Stripe seller and Price mappings first.');
+            }
+            $listing = $stripe->get('webhook_endpoints', ['limit' => 100]);
+            if (! $listing->successful() || $listing->json('has_more') !== false || ! is_array($listing->json('data'))) {
+                throw new DomainException('Stripe did not return a complete live webhook inventory.');
+            }
+            $existing = array_values(array_filter($listing->json('data'), static fn (array $hook): bool =>
+                ($hook['url'] ?? null) === self::COMMERCIAL_WEBHOOK_URL));
+            if (count($existing) === 1 && $this->matchesCommercialWebhook($existing[0], (string) $row->stripe_webhook_endpoint_id)
+                && $this->commercialWebhookSecret() !== null) {
+                return ['commercial_webhook_configured' => true, 'created' => false];
+            }
+            if ($existing !== [] || $row->stripe_webhook_endpoint_id !== null || $row->encrypted_stripe_webhook_secret !== null) {
+                throw new DomainException('The existing commercial webhook and its binding require reconciliation.');
+            }
+            if (blank(config('app.key'))) {
+                throw new DomainException('The application encryption key is unavailable.');
+            }
+            $created = $stripe->withHeader('Idempotency-Key', 'foomake-referrals-commercial-webhook-v1')
+                ->post('webhook_endpoints', [
+                    'url' => self::COMMERCIAL_WEBHOOK_URL,
+                    'enabled_events' => self::WEBHOOK_EVENTS,
+                    'metadata' => ['foomake_catalog' => self::PURPOSE],
+                    'description' => 'Foomake Referrals Pro commercial billing',
+                ]);
+            $id = $created->json('id');
+            $secret = $created->json('secret');
+            if (! $created->successful() || ! is_string($id) || ! $this->matchesCommercialWebhook((array) $created->json(), $id)
+                || ! is_string($secret) || ! preg_match('/^whsec_[A-Za-z0-9]{16,128}$/D', $secret)) {
+                throw new DomainException('Stripe did not verify the new commercial webhook endpoint.');
+            }
+            $updated = DB::table(self::TABLE)->where('revision', $manifest['revision'])->where('seller_id', $seller['id'])
+                ->whereNull('stripe_webhook_endpoint_id')->whereNull('encrypted_stripe_webhook_secret')->update([
+                    'stripe_webhook_endpoint_id' => $id,
+                    'encrypted_stripe_webhook_secret' => Crypt::encryptString($secret),
+                ]);
+            if ($updated !== 1 || $this->commercialWebhookSecret() === null) {
+                throw new DomainException('The commercial webhook binding was not preserved.');
+            }
+
+            return ['commercial_webhook_configured' => true, 'created' => true];
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /** Read the endpoint credential only inside the publisher runtime. */
+    public function commercialWebhookSecret(): ?string
+    {
+        $row = $this->record($this->manifest());
+        if ($row->stripe_webhook_endpoint_id === null || $row->encrypted_stripe_webhook_secret === null) {
+            return null;
+        }
+        try {
+            $secret = Crypt::decryptString($row->encrypted_stripe_webhook_secret);
+        } catch (\Illuminate\Contracts\Encryption\DecryptException) {
+            return null;
+        }
+
+        return preg_match('/^whsec_[A-Za-z0-9]{16,128}$/D', $secret) ? $secret : null;
+    }
+
+    /** Check that Stripe assigned only the intended endpoint, purpose, and live event inventory. */
+    private function matchesCommercialWebhook(array $hook, string $id): bool
+    {
+        return preg_match('/^we_[A-Za-z0-9]+$/D', $id) && ($hook['id'] ?? null) === $id
+            && ($hook['url'] ?? null) === self::COMMERCIAL_WEBHOOK_URL && ($hook['livemode'] ?? null) === true
+            && ($hook['status'] ?? null) === 'enabled' && data_get($hook, 'metadata.foomake_catalog') === self::PURPOSE
+            && is_array($hook['enabled_events'] ?? null)
+            && array_diff(self::WEBHOOK_EVENTS, $hook['enabled_events']) === []
+            && array_diff($hook['enabled_events'], self::WEBHOOK_EVENTS) === [];
     }
 
     /** Remove Referrals cancellation behavior if Stripe assigned its portal as the account default. */
@@ -387,8 +485,7 @@ final class ReferralsProLaunchCatalog
         if (! $list->successful() || $list->json('has_more') !== false || ! filled(config('services.stripe.webhook_secret'))) {
             return 'existing_endpoint_unverified';
         }
-        $matches = array_values(array_filter((array) $list->json('data'), static fn (array $hook): bool =>
-            ($hook['url'] ?? null) === self::WEBHOOK_URL && ($hook['livemode'] ?? null) === true && ($hook['status'] ?? null) === 'enabled'));
+        $matches = $this->matchingWebhookEndpoints((array) $list->json('data'));
         $id = $matches[0]['id'] ?? '';
         $events = $matches[0]['enabled_events'] ?? null;
         if (count($matches) !== 1 || ! preg_match('/^we_[A-Za-z0-9]+$/D', $id) || ! is_array($events)) {
@@ -403,6 +500,13 @@ final class ReferralsProLaunchCatalog
         return $response->successful() && $response->json('id') === $id && $response->json('url') === self::WEBHOOK_URL
             && $response->json('livemode') === true && $response->json('status') === 'enabled'
             && array_diff($desired, (array) $response->json('enabled_events')) === [] ? 'configured' : 'update_unverified';
+    }
+
+    /** Identify enabled live endpoints for the current canonical application URL. */
+    private function matchingWebhookEndpoints(array $endpoints): array
+    {
+        return array_values(array_filter($endpoints, static fn (array $hook): bool =>
+            ($hook['url'] ?? null) === self::WEBHOOK_URL && ($hook['livemode'] ?? null) === true && ($hook['status'] ?? null) === 'enabled'));
     }
 
     /** Read the current offer, taking the enrollment writer's lock during authorization. */

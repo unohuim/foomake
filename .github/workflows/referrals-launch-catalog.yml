@@ -17,6 +17,7 @@ on:
           - protect-default-portal
           - recovery-preview
           - recover-mappings
+          - prepare-commercial-webhook
 
 permissions: {}
 

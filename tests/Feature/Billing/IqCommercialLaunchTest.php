@@ -147,7 +147,9 @@ it('reports a missing persisted seller binding without writing to Stripe', funct
     expect($report['seller_binding'])->toBe('absent')
         ->and($report['stored_price_mappings'])->toBe(0)
         ->and($report['stripe_webhook_events'])->toBe('configured')
+        ->and($report['stripe_matching_webhook_endpoints'])->toBe(1)
         ->and($report['private_volume_accessible'])->toBeFalse()
+        ->and($report['private_volume_root_configured'])->toBeFalse()
         ->and($report['sales_enabled'])->toBeFalse();
     Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
     $this->assertDatabaseHas('iq_referrals_launch_catalog', ['seller_id' => null, 'prepared_at' => null]);
@@ -278,4 +280,74 @@ it('commits one isolated marker and observes it from a separate PostgreSQL conne
         DB::purge('persistence_writer');
         DB::purge('persistence_reader');
     }
+});
+
+it('provisions one dedicated Stripe webhook, encrypts its secret, and leaves MRP endpoints alone', function (): void {
+    app()->instance('env', 'production');
+    config([
+        'app.key' => 'base64:' . base64_encode(str_repeat('k', 32)),
+        'services.stripe.secret' => 'sk_live_fixture', 'services.stripe.subscription_price_id' => 'price_MrpFixture',
+    ]);
+    DB::table('iq_referrals_launch_catalog')->update(['seller_id' => 'acct_Fixture', 'prepared_at' => now()]);
+    $secret = 'whsec_' . str_repeat('s', 32);
+    $endpoint = null;
+    Http::preventStrayRequests();
+    Http::fake(function (Illuminate\Http\Client\Request $request) use ($secret, &$endpoint) {
+        $path = parse_url($request->url(), PHP_URL_PATH);
+        if ($path === '/v1/account') {
+            return Http::response(['object' => 'account', 'id' => 'acct_Fixture']);
+        }
+        if ($path === '/v1/prices/price_MrpFixture') {
+            return Http::response(['id' => 'price_MrpFixture', 'livemode' => true, 'type' => 'recurring']);
+        }
+        expect($path)->toBe('/v1/webhook_endpoints');
+        if ($request->method() === 'GET') {
+            return Http::response(['has_more' => false, 'data' => array_filter([
+                ['id' => 'we_MRP', 'url' => 'https://foomake.com/billing/stripe/webhook'], $endpoint,
+            ])]);
+        }
+        $endpoint = [...$request->data(), 'id' => 'we_Referrals', 'livemode' => true, 'status' => 'enabled'];
+
+        return Http::response($endpoint + ['secret' => $secret]);
+    });
+    $catalog = app(ReferralsProLaunchCatalog::class);
+    expect($catalog->prepareCommercialWebhook())->toBe(['commercial_webhook_configured' => true, 'created' => true])
+        ->and($catalog->prepareCommercialWebhook())->toBe(['commercial_webhook_configured' => true, 'created' => false])
+        ->and($catalog->commercialWebhookSecret())->toBe($secret);
+    $row = DB::table('iq_referrals_launch_catalog')->sole();
+    expect($row->stripe_webhook_endpoint_id)->toBe('we_Referrals')
+        ->and($row->encrypted_stripe_webhook_secret)->not->toContain($secret);
+    expect(Http::recorded(fn ($request) => $request->method() === 'POST'))->toHaveCount(1);
+    Http::assertSent(fn ($request) => $request->method() === 'POST'
+        && $request['url'] === 'https://foomake.com/billing/stripe/referrals-webhook'
+        && in_array('invoice.payment_succeeded', $request['enabled_events'], true));
+});
+
+it('isolates the dedicated commercial webhook from the MRP signature and event projection', function (): void {
+    $this->freezeTime();
+    app()->instance('env', 'production');
+    $secret = 'whsec_' . str_repeat('r', 32);
+    config([
+        'app.key' => 'base64:' . base64_encode(str_repeat('k', 32)),
+        'services.stripe.secret' => 'sk_live_fixture', 'services.stripe.commercial_live' => true,
+        'services.stripe.webhook_secret' => 'whsec_mrp',
+    ]);
+    DB::table('iq_referrals_launch_catalog')->update([
+        'stripe_webhook_endpoint_id' => 'we_Fixture',
+        'encrypted_stripe_webhook_secret' => Illuminate\Support\Facades\Crypt::encryptString($secret),
+    ]);
+    $now = now()->timestamp;
+    $payload = json_encode([
+        'id' => 'evt_mrp_attempt', 'created' => $now, 'type' => 'customer.subscription.updated', 'livemode' => true,
+        'data' => ['object' => ['id' => 'sub_mrp', 'livemode' => true]],
+    ], JSON_THROW_ON_ERROR);
+    Http::preventStrayRequests();
+    foreach (['whsec_mrp' => 400, $secret => 200] as $signer => $expected) {
+        $signature = hash_hmac('sha256', $now . '.' . $payload, $signer);
+        $this->call('POST', '/billing/stripe/referrals-webhook', [], [], [], [
+            'CONTENT_TYPE' => 'application/json', 'HTTP_STRIPE_SIGNATURE' => "t=$now,v1=$signature",
+        ], $payload)->assertStatus($expected);
+    }
+    $this->assertDatabaseMissing('stripe_webhook_events', ['event_id' => 'evt_mrp_attempt']);
+    Http::assertNothingSent();
 });

@@ -117,6 +117,11 @@ Route::post('/billing/stripe/webhook', [BillingWebhookController::class, 'store'
     ->withoutMiddleware([CaptureVisitorAttribution::class, ValidateCsrfToken::class, VerifyCsrfToken::class])
     ->name('billing.stripe.webhook');
 
+Route::post('/billing/stripe/referrals-webhook', [BillingWebhookController::class, 'commercial'])
+    ->withoutMiddleware([CaptureVisitorAttribution::class, StartSession::class, ShareErrorsFromSession::class,
+        ValidateCsrfToken::class, VerifyCsrfToken::class])
+    ->name('billing.stripe.referrals-webhook');
+
 Route::prefix('/api/wordpress-plugin')
     ->withoutMiddleware([
         StartSession::class,
