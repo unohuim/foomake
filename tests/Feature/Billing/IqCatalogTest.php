@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Models\Role;
 use App\Models\User;
+use Illuminate\Support\Facades\Http;
 use Inertia\Testing\AssertableInertia;
 
 beforeEach(function (): void {
@@ -181,6 +182,44 @@ it('stores a publisher price draft without advertising it to IQ consumers', func
 
     $this->assertDatabaseHas('commercial_catalog_price_drafts', ['annual_suggested_discount_bps' => 2700]);
     $this->getJson('/api/commercial/v1/catalog/foomake-referrals')->assertJsonPath('prices', []);
+});
+
+it('opens a saved Pro price draft in the production publisher without exposing purchasing', function (): void {
+    $this->actingAs($this->publisher)->post('/admin/iq-commercial/catalog', [
+        ...$this->catalogInput, 'visibility' => 'published',
+    ])->assertRedirect();
+    $this->post('/admin/iq-commercial/catalog', [
+        ...$this->catalogInput,
+        'slug' => 'foomake-referrals-pro',
+        'name' => 'Foomake Referrals Pro',
+        'editions' => [[
+            'slug' => 'foomake-referrals-pro', 'distribution' => 'private', 'commercial' => true,
+            'dependency_slugs' => ['foomake-referrals'],
+            'compatibility' => ['php' => '7.4', 'wp' => '7.1', 'wc' => '11.3'],
+        ]],
+    ])->assertRedirect();
+    $this->post('/admin/iq-commercial/catalog/foomake-referrals-pro/price-drafts', [
+        'password' => 'password', 'expected_revision' => 0,
+        'tiers' => [[
+            'currency' => 'CAD', 'interval' => 'month', 'minimum_sites' => 1,
+            'maximum_sites' => null, 'unit_amount' => 1000,
+        ]],
+    ])->assertRedirect();
+
+    app()->instance('env', 'production');
+    config(['services.stripe.commercial_test_prices' => '{"cad":{"month":"price_test_fixture"}}']);
+    Http::preventStrayRequests();
+
+    $this->get('/admin/iq-commercial/catalog?product=foomake-referrals-pro')
+        ->assertInertia(fn (AssertableInertia $page) => $page->component('Iq/Catalog')
+            ->where('selectedProductSlug', 'foomake-referrals-pro')
+            ->where('sandboxPriceMode', false)
+            ->where('products.1.priceDraft.tiers.0.currency', 'CAD'));
+    foreach (['CAD', 'USD'] as $currency) {
+        $this->getJson('/api/commercial/v1/catalog/foomake-referrals?currency=' . $currency)
+            ->assertOk()->assertJsonPath('prices', []);
+    }
+    Http::assertNothingSent();
 });
 
 it('rejects overlapping pricing tiers within the same currency and interval', function (): void {

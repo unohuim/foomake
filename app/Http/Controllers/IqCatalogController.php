@@ -89,12 +89,15 @@ final class IqCatalogController extends Controller
     public function publisher(Request $request, AuthShellPayloadBuilder $shell, WordPressDirectoryAnalytics $analytics): Response
     {
         Gate::authorize('commercial-publisher-manage');
+        $selected = $request->query('product');
 
         return Inertia::render('Iq/Catalog', [
             'shell' => $shell->build($request),
             'directoryListings' => $analytics->portfolio(),
             'synchronization' => $analytics->synchronizationStatus(),
             'syncUrl' => route('admin.iq-commercial.catalog.sync', absolute: false),
+            'selectedProductSlug' => is_string($selected) ? $selected : '',
+            'sandboxPriceMode' => app()->environment(['local', 'testing']),
             'products' => CommercialCatalogProduct::query()->with('latestPriceDraft')->orderBy('name')->get()->map(
                 static fn (CommercialCatalogProduct $product): array => [
                     ...$product->catalogEntry(),

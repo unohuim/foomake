@@ -11,6 +11,8 @@ const props = defineProps({
     directoryListings: { type: Array, required: true },
     synchronization: { type: Object, required: true },
     syncUrl: { type: String, required: true },
+    selectedProductSlug: { type: String, required: true },
+    sandboxPriceMode: { type: Boolean, required: true },
 });
 
 const directorySync = useForm({});
@@ -54,6 +56,15 @@ const pricing = useForm({
     tiers: [newTier()],
     password: "",
 });
+const priceSelections = [
+    { currency: "CAD", interval: "month", label: "CAD monthly" },
+    { currency: "CAD", interval: "year", label: "CAD annual" },
+    { currency: "USD", interval: "month", label: "USD monthly" },
+    { currency: "USD", interval: "year", label: "USD annual" },
+];
+
+const hasDraftRange = (selection) => product.value?.priceDraft?.tiers.some((tier) =>
+    tier.currency === selection.currency && tier.interval === selection.interval);
 
 function savePricing() {
     pricing.transform(({ annualDiscount, tiers, password }) => ({
@@ -124,6 +135,9 @@ function save() {
         onFinish: () => form.reset("password"),
     });
 }
+
+const initialProduct = props.products.find((record) => record.slug === props.selectedProductSlug);
+if (initialProduct) edit(initialProduct);
 </script>
 
 <template>
@@ -245,7 +259,19 @@ function save() {
 
                 <form v-if="product" class="space-y-4 rounded-xl border border-slate-200 bg-white p-4" @submit.prevent="savePricing">
                     <h2 class="font-semibold">Price draft</h2>
-                    <p class="text-sm text-slate-600">Draft prices are private and do not change customer subscriptions.</p>
+                    <p class="text-sm text-slate-600">These rates are private drafts. IQ and Stripe Checkout do not use them.</p>
+                    <section v-if="product.slug === 'foomake-referrals-pro'" aria-labelledby="referrals-purchase-status"
+                        class="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
+                        <h3 id="referrals-purchase-status" class="font-semibold">Referrals Pro purchasing</h3>
+                        <p v-if="sandboxPriceMode">Sandbox pricing uses configured Stripe test prices.</p>
+                        <p v-else>Live purchasing is unavailable. Stripe pricing, Checkout and payment reconciliation currently run in sandbox mode only.</p>
+                        <dl class="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1">
+                            <template v-for="selection in priceSelections" :key="selection.label">
+                                <dt>{{ selection.label }}</dt>
+                                <dd>{{ hasDraftRange(selection) ? "Draft ranges saved" : "No saved draft" }}</dd>
+                            </template>
+                        </dl>
+                    </section>
                     <ul v-if="pricing.hasErrors" role="alert" class="rounded-lg bg-red-50 p-3 text-sm text-red-800">
                         <li v-for="(message, field) in pricing.errors" :key="field">{{ message }}</li>
                     </ul>
