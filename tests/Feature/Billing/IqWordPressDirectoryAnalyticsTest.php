@@ -105,7 +105,7 @@ it('retains daily and cumulative downloads independently and leaves missing metr
 
     $this->artisan('iq:collect-wordpress-stats')->assertExitCode(0);
     $this->artisan('iq:collect-wordpress-stats')->assertExitCode(0);
-    $this->assertDatabaseCount('iq_wordpress_directory_observations', 7);
+    $this->assertDatabaseCount('iq_wordpress_directory_observations', 8);
     $this->assertDatabaseCount('commercial_catalog_products', 1);
     $product = CommercialCatalogProduct::query()->where('slug', $slug)->firstOrFail();
     expect($product->visibility)->toBe('published')
@@ -142,6 +142,13 @@ it('retains daily and cumulative downloads independently and leaves missing metr
         ->assertInertia(fn (AssertableInertia $page) => $page->where('metrics.keywordTerms', [
             'WooCommerce referral plugin', 'Foomake Referrals',
         ]));
+    $rejectFeed = true;
+    $this->travel(1)->second();
+    $collector = app(WordPressDirectoryAnalytics::class);
+    expect($collector->collect('manual'))->toBe(['WordPress.org publisher discovery']);
+    expect($collector->synchronizationStatus()['successful']['source'])->toBe('manual')
+        ->and($collector->synchronizationStatus()['latest']['failures'])->toBe(['WordPress.org publisher discovery']);
+    $rejectFeed = false;
 
     $this->travel(1)->day();
     $rejectTotals = true;

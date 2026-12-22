@@ -58,7 +58,8 @@ Schedule::command('iq:collect-wordpress-stats --scheduled')
     ->when(function (): bool {
         $now = now('UTC');
         $successful = DB::table('iq_wordpress_directory_observations')->where('plugin_slug', '_publisher')
-            ->whereIn('kind', ['sync-scheduled', 'sync-github-scheduled'])->whereJsonLength('payload->failures', 0);
+            ->whereIn('kind', ['sync-scheduled', 'sync-github-scheduled', 'sync-ok-scheduled', 'sync-ok-github-scheduled'])
+            ->whereJsonLength('payload->failures', 0);
         if ($now->format('H:i') === '04:20') {
             return ! $successful->where('observed_on', $now->toDateString())->exists();
         }

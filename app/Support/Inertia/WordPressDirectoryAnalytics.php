@@ -146,7 +146,11 @@ final class WordPressDirectoryAnalytics
     /** Keep provenance separate from plugin observations. */
     private function finish(string $source, Carbon $now, int $plugins, array $failures): array
     {
-        $this->record('_publisher', 'sync-' . $source, $now->toDateString(), compact('source', 'plugins', 'failures'), $now);
+        $result = compact('source', 'plugins', 'failures');
+        $this->record('_publisher', 'sync-' . $source, $now->toDateString(), $result, $now);
+        if ($failures === []) {
+            $this->record('_publisher', 'sync-ok-' . $source, $now->toDateString(), $result, $now);
+        }
 
         return $failures;
     }
