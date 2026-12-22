@@ -199,7 +199,8 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
     Route::post('/api/commercial/v1/admin/releases/{releaseId}/actions', [IqPublisherReleaseController::class, 'moderate'])
         ->whereUuid('releaseId')->middleware('throttle:12,1')->name('admin.iq-commercial.release-actions');
     Route::post('/admin/iq-commercial/trust/{purpose}', [IqPublisherTrustController::class, 'store'])
-        ->whereIn('purpose', ['entitlement', 'release'])->middleware('throttle:12,1');
+        ->whereIn('purpose', ['entitlement', 'release'])->middleware('throttle:12,1')
+        ->name('admin.iq-commercial.trust');
     Route::get('/admin/iq-commercial', [IqWorkspaceController::class, 'publisher'])
         ->name('admin.iq-commercial.index');
     Route::get('/admin/iq-commercial/analytics', [IqWorkspaceController::class, 'analytics'])

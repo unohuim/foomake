@@ -52,12 +52,14 @@ final class IqWorkspaceController extends Controller
     public function publisher(
         Request $request,
         AuthShellPayloadBuilder $shell,
-        WordPressDirectoryAnalytics $analytics
+        WordPressDirectoryAnalytics $analytics,
+        IqPublisherTrustController $trust
     ): Response
     {
         Gate::authorize('commercial-publisher-manage');
 
         return Inertia::render('Iq/Commercial', [
+            'preparedKeysets' => $trust->prepared(),
             'shell' => $shell->build($request),
             'catalogUrl' => route('admin.iq-commercial.catalog', absolute: false),
             'analyticsUrl' => route('admin.iq-commercial.analytics', absolute: false),

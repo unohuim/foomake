@@ -50,6 +50,34 @@ final class IqPublisherTrustController extends Controller
         return $this->result($purpose, $claims, $envelope, $status);
     }
 
+    /**
+     * Present only root-verified, newer public keysets to the publisher operator.
+     *
+     * @return list<array{purpose: string, revision: int, signed_keyset: string, url: string}>
+     */
+    public function prepared(): array
+    {
+        Gate::authorize('commercial-publisher-manage');
+
+        $prepared = [];
+        foreach (['entitlement', 'release'] as $purpose) {
+            $envelope = config('services.iq.prepared_keysets.' . $purpose);
+            $claims = is_string($envelope) && strlen($envelope) <= 8192 ? $this->verify($purpose, $envelope) : null;
+            if ($claims === null || (int) ($this->latest($purpose)->revision ?? -1) >= $claims['revision']) {
+                continue;
+            }
+
+            $prepared[] = [
+                'purpose' => $purpose,
+                'revision' => $claims['revision'],
+                'signed_keyset' => $envelope,
+                'url' => route('admin.iq-commercial.trust', ['purpose' => $purpose], absolute: false),
+            ];
+        }
+
+        return $prepared;
+    }
+
     /** Give clients the newest currently valid, root-verified public keyset. */
     public function show(string $purpose): JsonResponse
     {

@@ -44,9 +44,21 @@ it('publishes root-signed public keysets with monotonic rotation and permanent r
     $this->actingAs(User::factory()->create());
     $upload($one)->assertForbidden();
     $this->actingAs($operator);
+    config(['services.iq.prepared_keysets' => ['release' => $one, 'entitlement' => $one]]);
+    $this->get('/admin/iq-commercial')->assertInertia(fn ($page) => $page
+        ->component('Iq/Commercial')
+        ->has('preparedKeysets', 1)
+        ->where('preparedKeysets.0.purpose', 'release')
+        ->where('preparedKeysets.0.revision', 1)
+        ->where('preparedKeysets.0.signed_keyset', $one)
+        ->where('preparedKeysets.0.url', $path));
+    $this->postJson($path, ['signed_keyset' => $one, 'password' => 'wrong-password'])
+        ->assertUnprocessable()->assertJsonValidationErrors('password');
+    $this->getJson($endpoint)->assertNotFound();
     $upload($envelope(1, [$current], $entitlementRoot))->assertUnprocessable();
     $upload($one)->assertCreated()->assertJsonPath('revision', 1);
     $upload($one)->assertOk();
+    $this->get('/admin/iq-commercial')->assertInertia(fn ($page) => $page->has('preparedKeysets', 0));
     $overlap = $envelope(2, [[...$current, 'status' => 'retiring'], $replacement]);
     $upload($overlap)->assertCreated();
     $upload($one)->assertConflict();

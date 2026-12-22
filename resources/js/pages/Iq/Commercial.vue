@@ -15,6 +15,7 @@ const props = defineProps({
     directoryPlugins: { type: Array, required: true },
     catalogProducts: { type: Array, required: true },
     releasesUrl: { type: String, required: true },
+    preparedKeysets: { type: Array, required: true },
     candidateUrl: { type: String, required: true },
     forceUpdatesUrl: { type: String, required: true },
     rollbackUrl: { type: String, required: true },
@@ -158,6 +159,7 @@ const assignmentState = (site) => {
                             </li>
                         </ul>
                         <PublisherReleases :releases-url="releasesUrl" :candidate-url="candidateUrl"
+                            :prepared-keysets="preparedKeysets"
                             :approval-available="releaseApprovalAvailable" :force-updates-url="forceUpdatesUrl"
                             :force-updates-available="forceUpdatesAvailable" :rollback-url="rollbackUrl" />
                     </section>

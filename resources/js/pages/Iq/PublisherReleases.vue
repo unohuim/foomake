@@ -4,6 +4,7 @@ import { onMounted, reactive, ref } from "vue";
 
 const props = defineProps({
     releasesUrl: { type: String, required: true },
+    preparedKeysets: { type: Array, required: true },
     candidateUrl: { type: String, required: true },
     approvalAvailable: { type: Boolean, required: true },
     forceUpdatesUrl: { type: String, required: true },
@@ -21,6 +22,12 @@ const error = ref("");
 const notice = ref("");
 const upload = reactive({ version: "", changelog: "", compatibility: {} });
 const approval = reactive({ action: "", channel: "stable", reason: "", advisory: "", password: "" });
+const pendingKeysets = ref([...props.preparedKeysets]);
+const keysetPassword = ref("");
+const keysetError = ref("");
+const keysetNotice = ref("");
+const importingKeysets = ref(false);
+const keysetLabels = { entitlement: "Entitlement signing", release: "Release signing" };
 const commandRelease = ref(null);
 const command = reactive({ kind: "", sites: "", reason: "", password: "", schemaEvidence: "" });
 const batch = ref(null);
@@ -66,6 +73,31 @@ async function run(action) {
         error.value = message(exception);
     } finally {
         busy.value = false;
+    }
+}
+
+async function approveKeysets() {
+    if (importingKeysets.value) {
+        return;
+    }
+
+    importingKeysets.value = true;
+    keysetError.value = "";
+    keysetNotice.value = "";
+    try {
+        for (const keyset of [...pendingKeysets.value]) {
+            await axios.post(keyset.url, {
+                signed_keyset: keyset.signed_keyset,
+                password: keysetPassword.value,
+            }, { headers: { Accept: "application/json" } });
+            pendingKeysets.value = pendingKeysets.value.filter(({ purpose }) => purpose !== keyset.purpose);
+        }
+        keysetNotice.value = "Prepared signing keysets imported.";
+    } catch (exception) {
+        keysetError.value = message(exception);
+    } finally {
+        keysetPassword.value = "";
+        importingKeysets.value = false;
     }
 }
 
@@ -187,6 +219,24 @@ onMounted(() => run(() => load()));
                 <p class="text-sm text-slate-600">Foomake Referrals Pro</p>
             </div>
             <button type="button" :disabled="busy" class="text-sm font-semibold text-blue-700 underline" @click="run(() => load())">Refresh releases</button>
+        </div>
+        <div v-if="pendingKeysets.length || keysetNotice" id="publisher-trust"
+            class="scroll-mt-24 space-y-3 rounded-lg border border-slate-200 p-3">
+            <h3 class="font-semibold">Prepared signing keysets</h3>
+            <p v-if="keysetNotice" role="status" class="text-sm text-emerald-900">{{ keysetNotice }}</p>
+            <form v-if="pendingKeysets.length" class="space-y-3" @submit.prevent="approveKeysets">
+                <ul class="space-y-1 text-sm">
+                    <li v-for="keyset in pendingKeysets" :key="keyset.purpose">
+                        {{ keysetLabels[keyset.purpose] }} · Revision {{ keyset.revision }}
+                    </li>
+                </ul>
+                <p v-if="keysetError" role="alert" class="text-sm text-red-800">{{ keysetError }}</p>
+                <label class="block text-sm">Confirm your Foomake password
+                    <input v-model="keysetPassword" name="password" type="password" autocomplete="current-password"
+                        :class="formInput" :disabled="importingKeysets" required>
+                </label>
+                <button :class="button" :disabled="importingKeysets" type="submit">Approve keyset imports</button>
+            </form>
         </div>
         <p v-if="error" role="alert" class="rounded-lg bg-red-50 p-3 text-sm text-red-800">{{ error }}</p>
         <p v-if="notice" role="status" class="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900">{{ notice }}</p>
