@@ -53,8 +53,8 @@ return [
         'sandbox_rollback_evidence' => env('IQ_SANDBOX_ROLLBACK_EVIDENCE'),
         'sandbox_support_retention' => env('IQ_SANDBOX_SUPPORT_RETENTION_SECONDS'),
         'sandbox_support_scan' => env('IQ_SANDBOX_SUPPORT_SCAN', false),
-        'candidate_ingest_digest' => env('IQ_CANDIDATE_INGEST_SHA256'),
-        'candidate_repository' => env('IQ_CANDIDATE_REPOSITORY'),
+        'candidate_ingest_digest' => env('IQ_CANDIDATE_INGEST_SHA256', env('APP_ENV') === 'production' ? '5ab09af10a106a73291376cfaaa627d88c7277b099c5869459452ce96a024b96' : null),
+        'candidate_repository' => env('IQ_CANDIDATE_REPOSITORY', env('APP_ENV') === 'production' ? 'unohuim/fm-wordpress' : null),
         'publisher_roots' => [
             'entitlement' => env('IQ_ENTITLEMENT_ROOT_PUBLIC_KEY'),
             'release' => env('IQ_RELEASE_ROOT_PUBLIC_KEY'),
