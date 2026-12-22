@@ -145,12 +145,13 @@ final class IqCatalogController extends Controller
             && preg_match('/^[A-Za-z0-9_-]{64}$/D', $token) && hash_equals($digest, hash('sha256', $token)), 403);
         $mode = $request->header('X-Foomake-Catalog-Mode');
         abort_unless(in_array($mode, ['inspect', 'prepare', 'readiness', 'persistence', 'persistence-mark',
-            'prepare-billing', 'protect-default-portal'], true), 422);
+            'prepare-billing', 'protect-default-portal', 'recovery-preview', 'recover-mappings'], true), 422);
         try {
             return response()->json(match ($mode) {
                 'readiness' => $catalog->inspectReadiness(),
                 'persistence' => $catalog->inspectPersistence(),
                 'persistence-mark' => $catalog->inspectPersistence(mark: true),
+                'recovery-preview', 'recover-mappings' => $catalog->recoverMappings(apply: $mode === 'recover-mappings'),
                 'prepare-billing' => $catalog->prepareBilling(),
                 'protect-default-portal' => $catalog->protectDefaultPortal(),
                 default => $catalog->prepare($mode === 'prepare'),
@@ -189,6 +190,12 @@ final class IqCatalogController extends Controller
             && preg_match('/^[A-Za-z0-9_-]{64}$/D', $token) && hash_equals($digest, hash('sha256', $token)), 403);
         $trigger = $request->header('X-Foomake-Sync-Trigger');
         abort_unless(in_array($trigger, ['schedule', 'workflow_dispatch'], true), 422);
+        $operation = $request->header('X-Foomake-Directory-Operation', 'collect');
+        if ($operation !== 'collect') {
+            abort_unless($trigger === 'workflow_dispatch' && in_array($operation, ['recovery-preview', 'recover-history'], true), 422);
+
+            return response()->json($analytics->recoverReferralsHistory(apply: $operation === 'recover-history'));
+        }
 
         $source = $trigger === 'schedule' ? 'github-scheduled' : 'github-manual';
         $failures = $analytics->collect($source);

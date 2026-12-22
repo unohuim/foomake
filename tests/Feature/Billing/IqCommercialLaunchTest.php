@@ -172,8 +172,10 @@ it('prepares a restricted portal and extends the existing MRP webhook allowlist 
             '/v1/account' => Http::response(['object' => 'account', 'id' => 'acct_Fixture']),
             '/v1/prices/price_MrpFixture' => Http::response(['id' => 'price_MrpFixture', 'livemode' => true, 'type' => 'recurring']),
             '/v1/billing_portal/configurations' => $request->method() === 'GET'
-                ? Http::response(['has_more' => false, 'data' => str_contains($request->url(), 'is_default=true')
-                    ? [['is_default' => true, 'livemode' => true]] : []])
+                ? Http::response(['has_more' => false, 'data' => [[
+                    'id' => 'bpc_ExistingDefault', 'is_default' => true, 'livemode' => true,
+                    'metadata' => ['foomake_catalog' => 'foomake_referrals_pro'],
+                ]]])
                 : Http::response([
                     'id' => 'bpc_Fixture', 'active' => true, 'is_default' => false, 'livemode' => true,
                     'metadata' => ['foomake_catalog' => 'foomake_referrals_pro'], 'login_page' => ['enabled' => false],
@@ -197,6 +199,7 @@ it('prepares a restricted portal and extends the existing MRP webhook allowlist 
         && array_keys($request->data()) === ['enabled_events']);
     Http::assertNotSent(fn ($request) => $request->method() === 'POST'
         && ! str_contains($request->url(), 'billing_portal/configurations') && ! str_contains($request->url(), 'webhook_endpoints/'));
+    Http::assertNotSent(fn ($request) => $request->method() === 'POST' && str_ends_with($request->url(), 'bpc_ExistingDefault'));
 });
 
 it('disables Referrals cancellation on an unexpectedly default portal without replacing it', function (): void {

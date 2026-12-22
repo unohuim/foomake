@@ -6,6 +6,7 @@ use App\Models\Role;
 use App\Models\User;
 use App\Support\Billing\ReferralsProLaunchCatalog;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 
 it('preserves the complete approved per-site schedule in cents', function (): void {
@@ -114,4 +115,22 @@ it('prepares eight inactive live schedules idempotently using the existing MRP s
         ->and($writes)->toBe(9);
     expect($prices['referrals_pro_launch_v1_usd_founding_month']['tiers'][1]['unit_amount'])->toBe(950);
     expect($prices['referrals_pro_launch_v1_cad_regular_year']['tiers'][3]['unit_amount'])->toBe(11000);
+
+    $saved = app(ReferralsProLaunchCatalog::class)->overview()['stripePrices'];
+    DB::table('iq_referrals_launch_catalog')->update([
+        'seller_id' => null, 'stripe_product_id' => null, 'verified_at' => null, 'prepared_at' => null,
+        'stripe_prices' => json_encode(array_slice($saved, 0, 1, true), JSON_THROW_ON_ERROR), 'founding_enrollment' => false,
+    ]);
+    expect($catalog->recoverMappings(apply: false)['missing_price_mappings'])->toBe(7);
+    expect($catalog->overview()['verifiedAt'])->toBeNull();
+    expect($catalog->recoverMappings(apply: true)['catalog_write'])->toBeTrue()
+        ->and($catalog->recoverMappings(apply: true)['catalog_write'])->toBeFalse()
+        ->and($catalog->overview()['stripePrices'])->toBe($saved)
+        ->and($catalog->overview()['foundingEnrollment'])->toBeFalse()
+        ->and($writes)->toBe(9);
+
+    unset($prices['referrals_pro_launch_v1_usd_founding_month']);
+    expect(fn () => $catalog->recoverMappings(apply: true))->toThrow(DomainException::class)
+        ->and($catalog->overview()['stripePrices'])->toBe($saved)
+        ->and($writes)->toBe(9);
 });

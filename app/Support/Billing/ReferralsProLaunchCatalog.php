@@ -201,8 +201,9 @@ final class ReferralsProLaunchCatalog
         $deployments = $appPath && basename(dirname($appPath)) === 'releases' ? dirname($appPath) : $appPath;
         $directory = app(WordPressDirectoryAnalytics::class)->synchronizationStatus();
         $portals = $this->portalRegistry($stripe);
-        $portal = count($portals ?? []) === 1 ? $portals[0] : null;
-        $portalValid = $portal !== null && $this->matchesPortal($portal);
+        $nonDefault = array_values(array_filter($portals ?? [], static fn (array $portal): bool => ($portal['is_default'] ?? null) !== true));
+        $portal = count($nonDefault) === 1 ? $nonDefault[0] : (count($portals ?? []) === 1 ? $portals[0] : null);
+        $portalValid = count($nonDefault) === 1 && $this->matchesPortal($nonDefault[0]);
 
         return [
             'seller_account_suffix' => substr($seller['id'], -6),
@@ -262,8 +263,9 @@ final class ReferralsProLaunchCatalog
         $stripe = $this->stripe();
         $seller = $this->verifiedSeller($stripe);
         $row = $this->record($this->manifest());
-        $portals = $this->portalRegistry($stripe);
-        $portal = count($portals ?? []) === 1 ? $portals[0] : null;
+        $portals = array_values(array_filter($this->portalRegistry($stripe) ?? [],
+            static fn (array $portal): bool => ($portal['is_default'] ?? null) === true));
+        $portal = count($portals) === 1 ? $portals[0] : null;
         $id = $portal['id'] ?? null;
         if (($row->seller_id !== null && $row->seller_id !== $seller['id']) || ! is_string($id)
             || ! preg_match('/^bpc_[A-Za-z0-9]+$/D', $id) || ($portal['livemode'] ?? null) !== true
@@ -303,7 +305,7 @@ final class ReferralsProLaunchCatalog
             || $default->json('data.0.livemode') !== true) {
             return 'existing_default_unverified';
         }
-        $created = (clone $stripe)->withHeader('Idempotency-Key', 'foomake-referrals-pro-portal-v1')
+        $created = (clone $stripe)->withHeader('Idempotency-Key', 'foomake-referrals-pro-portal-v2')
                 ->post('billing_portal/configurations', [
                     'business_profile' => ['headline' => 'Foomake Referrals Pro'],
                     'metadata' => ['foomake_catalog' => self::PURPOSE],
@@ -340,6 +342,7 @@ final class ReferralsProLaunchCatalog
 
             return null;
         }
+        $portals = array_values(array_filter($portals, static fn (array $portal): bool => ($portal['is_default'] ?? null) !== true));
         if ($portals === []) {
             return null;
         }
@@ -512,6 +515,52 @@ final class ReferralsProLaunchCatalog
         }
     }
 
+    /** Reattach only existing, independently verified Stripe objects to the approved schedule. */
+    public function recoverMappings(bool $apply): array
+    {
+        $manifest = $this->manifest();
+        $this->record($manifest);
+        $stripe = $this->stripe();
+        $seller = $this->verifiedSeller($stripe);
+        $this->prepareProduct($stripe, $manifest['revision'], allowCreate: false);
+        $verified = $this->preparePrices($stripe, $manifest, [], allowCreate: false);
+
+        return DB::transaction(function () use ($manifest, $seller, $verified, $apply): array {
+            $row = $this->record($manifest, $apply);
+            if (($row->seller_id !== null && $row->seller_id !== $seller['id'])
+                || ($row->stripe_product_id !== null && $row->stripe_product_id !== self::PRODUCT)) {
+                throw new DomainException('The existing catalog is already bound to a different Stripe seller or product.');
+            }
+            $existing = json_decode($row->stripe_prices ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+            if (! is_array($existing)) {
+                throw new DomainException('The existing catalog Price bindings are invalid.');
+            }
+            foreach ($verified as $key => $id) {
+                if (array_key_exists($key, $existing) && $existing[$key] !== $id) {
+                    throw new DomainException('An existing Stripe Price binding differs from the verified reference.');
+                }
+            }
+            $new = array_diff_key($verified, $existing);
+            $changes = array_filter([
+                'seller_id' => $seller['id'], 'seller_name' => $seller['name'],
+                'seller_charges_enabled' => $seller['charges_enabled'], 'verified_at' => now('UTC'),
+                'stripe_product_id' => self::PRODUCT, 'prepared_at' => now('UTC'),
+            ], static fn ($value, $column): bool => $row->{$column} === null, ARRAY_FILTER_USE_BOTH);
+            if ($new !== []) {
+                $changes['stripe_prices'] = json_encode($existing + $new, JSON_THROW_ON_ERROR);
+            }
+            if ($apply && $changes !== []) {
+                DB::table(self::TABLE)->where('revision', $manifest['revision'])->update($changes);
+            }
+
+            return [
+                'seller_account_suffix' => substr($seller['id'], -6),
+                'verified_prices' => count($verified), 'missing_price_mappings' => count($new),
+                'catalog_write' => $apply && $changes !== [],
+            ];
+        }, 3);
+    }
+
     /** Reuse the production integration while verifying its actual MRP seller anchor. */
     private function stripe(): PendingRequest
     {
@@ -548,10 +597,10 @@ final class ReferralsProLaunchCatalog
     }
 
     /** Use one stable private product, rejecting unexpected existing account state. */
-    private function prepareProduct(PendingRequest $stripe, string $revision): void
+    private function prepareProduct(PendingRequest $stripe, string $revision, bool $allowCreate = true): void
     {
         $response = $stripe->get('products/' . self::PRODUCT);
-        if ($response->status() === 404 && $response->json('error.code') === 'resource_missing') {
+        if ($allowCreate && $response->status() === 404 && $response->json('error.code') === 'resource_missing') {
             $response = (clone $stripe)->withHeader('Idempotency-Key', $revision . '-product')->post('products', [
                 'id' => self::PRODUCT,
                 'active' => 'false',
@@ -569,7 +618,7 @@ final class ReferralsProLaunchCatalog
     }
 
     /** Resolve immutable lookup keys, including when a previous request stopped midway. */
-    private function preparePrices(PendingRequest $stripe, array $manifest, array $mapped): array
+    private function preparePrices(PendingRequest $stripe, array $manifest, array $mapped, bool $allowCreate = true): array
     {
         foreach (['USD', 'CAD'] as $currency) {
             foreach (['regular', 'founding'] as $schedule) {
@@ -584,7 +633,7 @@ final class ReferralsProLaunchCatalog
                         ];
                     }
 
-                    $id = $this->preparePrice($stripe, strtolower($currency), $interval, $lookup, $tiers);
+                    $id = $this->preparePrice($stripe, strtolower($currency), $interval, $lookup, $tiers, $allowCreate);
                     if (isset($mapped[$key]) && $mapped[$key] !== $id) {
                         throw new DomainException('The approved Stripe Price reference changed unexpectedly.');
                     }
@@ -597,7 +646,7 @@ final class ReferralsProLaunchCatalog
     }
 
     /** Reconcile a price against the exact inactive live Stripe object. */
-    private function preparePrice(PendingRequest $stripe, string $currency, string $interval, string $lookup, array $tiers): string
+    private function preparePrice(PendingRequest $stripe, string $currency, string $interval, string $lookup, array $tiers, bool $allowCreate): string
     {
         $list = $stripe->get('prices', [
             'active' => 'false', 'lookup_keys' => [$lookup], 'expand' => ['data.tiers'], 'limit' => 2,
@@ -608,6 +657,9 @@ final class ReferralsProLaunchCatalog
         }
         $price = $found[0] ?? null;
         if ($price === null) {
+            if (! $allowCreate) {
+                throw new DomainException('An approved inactive provider Price is missing. No replacement was created.');
+            }
             $created = (clone $stripe)->withHeader('Idempotency-Key', $lookup)->post('prices', [
                 'active' => 'false', 'product' => self::PRODUCT, 'currency' => $currency,
                 'billing_scheme' => 'tiered', 'tiers_mode' => 'volume', 'recurring' => ['interval' => $interval],

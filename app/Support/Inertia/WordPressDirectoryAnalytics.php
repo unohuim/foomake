@@ -23,6 +23,48 @@ final class WordPressDirectoryAnalytics
     private const SEARCH_PAGES = 2;
     private bool $rateLimited = false;
 
+    /** Import the reviewed historical observations without updating any existing day. */
+    public function recoverReferralsHistory(bool $apply): array
+    {
+        $history = json_decode(file_get_contents(database_path('data/referrals-directory-recovery-dec22.json')), true, flags: JSON_THROW_ON_ERROR);
+        if (($history['slug'] ?? null) !== 'foomake-referrals') {
+            throw new \DomainException('The recovery archive names an unexpected directory listing.');
+        }
+        $rows = [];
+        $daily = $history['downloads'];
+        $downloadObservedAt = Carbon::parse($daily['observed_at'])->utc();
+        foreach ($daily['counts'] as $day => $count) {
+            $rows[] = [
+                'kind' => 'downloads', 'observed_on' => $day, 'collected_at' => $downloadObservedAt,
+                'payload' => ['count' => $count],
+            ];
+        }
+        foreach ($history['search'] as $snapshot) {
+            $observedAt = Carbon::parse($snapshot['observed_at'])->utc();
+            $rows[] = [
+                'kind' => 'search', 'observed_on' => $observedAt->toDateString(), 'collected_at' => $observedAt,
+                'payload' => $snapshot['rankings'],
+            ];
+        }
+
+        return DB::transaction(function () use ($history, $rows, $apply): array {
+            $result = ['applied' => $apply, 'inserted' => 0, 'existing' => 0, 'missing' => 0];
+            foreach ($rows as $row) {
+                $key = ['plugin_slug' => $history['slug'], 'kind' => $row['kind'], 'observed_on' => $row['observed_on']];
+                if ($apply) {
+                    $inserted = DB::table(self::TABLE)->insertOrIgnore($key + [
+                        'payload' => json_encode($row['payload'], JSON_THROW_ON_ERROR), 'collected_at' => $row['collected_at'],
+                    ]);
+                    $result[$inserted === 1 ? 'inserted' : 'existing']++;
+                } else {
+                    $result[DB::table(self::TABLE)->where($key)->exists() ? 'existing' : 'missing']++;
+                }
+            }
+
+            return $result;
+        }, 3);
+    }
+
     /** Return slugs with a failed feed so the scheduled collection can alert operators. */
     public function collect(string $source = 'cli'): array
     {

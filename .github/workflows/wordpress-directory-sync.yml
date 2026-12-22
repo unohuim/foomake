@@ -4,6 +4,15 @@ on:
   schedule:
     - cron: '20 3 * * *'
   workflow_dispatch:
+    inputs:
+      operation:
+        description: Collect directory metrics or recover only missing historical observations
+        type: choice
+        default: collect
+        options:
+          - collect
+          - recovery-preview
+          - recover-history
 
 permissions: {}
 
@@ -22,6 +31,7 @@ jobs:
         env:
           SYNC_CREDENTIAL: ${{ secrets.FOOMAKE_DIRECTORY_SYNC }}
           SYNC_TRIGGER: ${{ github.event_name }}
+          SYNC_OPERATION: ${{ inputs.operation || 'collect' }}
         run: |
           set -euo pipefail
           test -n "$SYNC_CREDENTIAL"
@@ -30,4 +40,5 @@ jobs:
             --header "Authorization: Bearer $SYNC_CREDENTIAL" \
             --header "Accept: application/json" \
             --header "X-Foomake-Sync-Trigger: $SYNC_TRIGGER" \
+            --header "X-Foomake-Directory-Operation: $SYNC_OPERATION" \
             https://foomake.com/internal/wordpress-directory-sync

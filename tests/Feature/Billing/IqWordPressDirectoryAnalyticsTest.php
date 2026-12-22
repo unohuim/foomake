@@ -32,6 +32,35 @@ it('limits the automated production refresh to its dedicated runner credential',
         ->assertJsonPath('status.scheduled.failures.0', 'WordPress.org publisher discovery');
 });
 
+it('recovers only missing archived dates without recording a scheduled synchronization', function (): void {
+    $rows = DB::table('iq_wordpress_directory_observations');
+    $retained = ['plugin_slug' => 'foomake-referrals', 'kind' => 'search', 'observed_on' => '2026-12-19'];
+    $rows->insert($retained + ['payload' => '[]', 'collected_at' => '2026-12-19 01:41:31']);
+    $token = str_repeat('r', 64);
+    config(['services.iq.directory_sync_digest' => hash('sha256', $token)]);
+    $path = '/internal/wordpress-directory-sync';
+    $this->withToken($token)->postJson($path, [], [
+        'X-Foomake-Sync-Trigger' => 'schedule', 'X-Foomake-Directory-Operation' => 'recover-history',
+    ])->assertUnprocessable();
+    $this->postJson($path, [], [
+        'X-Foomake-Sync-Trigger' => 'workflow_dispatch', 'X-Foomake-Directory-Operation' => 'recovery-preview',
+    ])->assertOk()->assertJsonPath('missing', 10)->assertJsonPath('existing', 1);
+    expect($rows->count())->toBe(1);
+    $this->postJson($path, [], [
+        'X-Foomake-Sync-Trigger' => 'workflow_dispatch', 'X-Foomake-Directory-Operation' => 'recover-history',
+    ])->assertOk()->assertJsonPath('inserted', 10)->assertJsonPath('existing', 1);
+    $this->travel(1)->minutes();
+    $this->postJson($path, [], [
+        'X-Foomake-Sync-Trigger' => 'workflow_dispatch', 'X-Foomake-Directory-Operation' => 'recover-history',
+    ])->assertOk()->assertJsonPath('inserted', 0)->assertJsonPath('existing', 11);
+    expect((clone $rows)->where($retained)->value('payload'))->toBe('[]');
+    $rankings = (clone $rows)->where('kind', 'search')->where('observed_on', '2026-12-21')->value('payload');
+    expect(collect(json_decode($rankings, true, flags: JSON_THROW_ON_ERROR))
+        ->firstWhere('term', 'WooCommerce referral program')['position'])->toBe(95);
+    expect(app(WordPressDirectoryAnalytics::class)->synchronizationStatus()['scheduled'])->toBeNull();
+    Http::assertNothingSent();
+});
+
 it('limits the portfolio and plugin detail to verified super admins', function (): void {
     $path = '/admin/iq-commercial/analytics';
     $this->get($path)->assertRedirect('/?auth=login');

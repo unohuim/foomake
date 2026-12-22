@@ -1,0 +1,419 @@
+{
+  "slug": "foomake-referrals",
+  "downloads": {
+    "source": "https://api.wordpress.org/stats/plugin/1.0/downloads.php?slug=foomake-referrals&limit=365",
+    "source_sha256": "ecf82aea5103a9139fd8604423c8cb28eab43769121af43103825aa8f826b90e",
+    "observed_at": "2026-12-22T17:51:34.816713+00:00",
+    "counts": {
+      "2026-12-17": 99,
+      "2026-12-18": 42,
+      "2026-12-19": 8,
+      "2026-12-20": 17,
+      "2026-12-21": 8
+    }
+  },
+  "search": [
+    {
+      "observed_at": "2026-12-17T15:25:11.117667+00:00",
+      "source": "https://github.com/unohuim/fm-wordpress/actions/runs/50087721116",
+      "source_sha256": "82a6ae71b5220c0e8d8c12d02e8b3370142177c059251a3c7844493147aa67f2",
+      "rankings": [
+        {
+          "term": "WooCommerce referral plugin",
+          "position": null,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "WooCommerce referral program",
+          "position": null,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "WooCommerce refer a friend",
+          "position": 61,
+          "limit": 75,
+          "locale": "en_US"
+        },
+        {
+          "term": "Free WooCommerce referral plugin",
+          "position": null,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Customer referrals",
+          "position": 92,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Referral rewards",
+          "position": 78,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Product referral links",
+          "position": null,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Store credit",
+          "position": null,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Refer a friend plugin",
+          "position": 59,
+          "limit": 99,
+          "locale": "en_US"
+        }
+      ]
+    },
+    {
+      "observed_at": "2026-12-18T18:59:36.226729+00:00",
+      "source": "https://github.com/unohuim/fm-wordpress/actions/runs/50366401627",
+      "source_sha256": "8553c8a70a27c68484ef326e7428e0582ea73403d87db57a617d08501cbbab6c",
+      "rankings": [
+        {
+          "term": "WooCommerce referral plugin",
+          "position": null,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "WooCommerce referral program",
+          "position": 97,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "WooCommerce refer a friend",
+          "position": 46,
+          "limit": 76,
+          "locale": "en_US"
+        },
+        {
+          "term": "Free WooCommerce referral plugin",
+          "position": null,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Customer referrals",
+          "position": 97,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Referral rewards",
+          "position": 86,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Product referral links",
+          "position": null,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Store credit",
+          "position": null,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Refer a friend plugin",
+          "position": 50,
+          "limit": 99,
+          "locale": "en_US"
+        }
+      ]
+    },
+    {
+      "observed_at": "2026-12-19T18:33:11.158672+00:00",
+      "source": "https://github.com/unohuim/fm-wordpress/actions/runs/50524177440",
+      "source_sha256": "dbd758c60fb33700fca9dd8a4cd2f3ac8b44403e229d51ca25a6ec39ca510fd6",
+      "rankings": [
+        {
+          "term": "WooCommerce referral plugin",
+          "position": null,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "WooCommerce referral program",
+          "position": 96,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "WooCommerce refer a friend",
+          "position": 46,
+          "limit": 76,
+          "locale": "en_US"
+        },
+        {
+          "term": "Free WooCommerce referral plugin",
+          "position": null,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Customer referrals",
+          "position": 96,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Referral rewards",
+          "position": 85,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Product referral links",
+          "position": null,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Store credit",
+          "position": null,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Refer a friend plugin",
+          "position": 49,
+          "limit": 99,
+          "locale": "en_US"
+        }
+      ]
+    },
+    {
+      "observed_at": "2026-12-20T18:33:53.225847+00:00",
+      "source": "https://github.com/unohuim/fm-wordpress/actions/runs/50663841483",
+      "source_sha256": "042ee4946ef9da42108c75a792de63b1fb7db4e26bb4694517239db77144903a",
+      "rankings": [
+        {
+          "term": "WooCommerce referral plugin",
+          "position": null,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "WooCommerce referral program",
+          "position": 97,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "WooCommerce refer a friend",
+          "position": 46,
+          "limit": 76,
+          "locale": "en_US"
+        },
+        {
+          "term": "Free WooCommerce referral plugin",
+          "position": null,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Customer referrals",
+          "position": 96,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Referral rewards",
+          "position": 86,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Product referral links",
+          "position": null,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Store credit",
+          "position": null,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Refer a friend plugin",
+          "position": 51,
+          "limit": 99,
+          "locale": "en_US"
+        }
+      ]
+    },
+    {
+      "observed_at": "2026-12-21T22:07:45.801002+00:00",
+      "source": "https://github.com/unohuim/fm-wordpress/actions/runs/50910714381",
+      "source_sha256": "251473de20742620eab3a515ae175b93b77e5b131e9b4bc4bf809d7735da2a35",
+      "rankings": [
+        {
+          "term": "WooCommerce referral plugin",
+          "position": null,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "WooCommerce referral program",
+          "position": 95,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "WooCommerce refer a friend",
+          "position": 46,
+          "limit": 76,
+          "locale": "en_US"
+        },
+        {
+          "term": "Free WooCommerce referral plugin",
+          "position": null,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Customer referrals",
+          "position": 97,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Referral rewards",
+          "position": 86,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Product referral links",
+          "position": null,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Store credit",
+          "position": null,
+          "limit": 100,
+          "locale": "en_US"
+        },
+        {
+          "term": "Refer a friend plugin",
+          "position": 50,
+          "limit": 99,
+          "locale": "en_US"
+        }
+      ]
+    },
+    {
+      "observed_at": "2026-12-22T14:20:27+00:00",
+      "source": "docs/licensing/publisher-production-follow-up.md",
+      "source_sha256": "e8b7426fb487f165cb7bb69de7283e4129a2570abf2daaeff65eb383ed33c755",
+      "rankings": [
+        {
+          "term": "WooCommerce referral plugin",
+          "position": 169,
+          "limit": 200,
+          "locale": "en_US"
+        },
+        {
+          "term": "WooCommerce referral program",
+          "position": 97,
+          "limit": 200,
+          "locale": "en_US"
+        },
+        {
+          "term": "WooCommerce refer a friend",
+          "position": 45,
+          "limit": 76,
+          "locale": "en_US"
+        },
+        {
+          "term": "Free WooCommerce referral plugin",
+          "position": 147,
+          "limit": 200,
+          "locale": "en_US"
+        },
+        {
+          "term": "Referral program",
+          "position": 83,
+          "limit": 200,
+          "locale": "en_US"
+        },
+        {
+          "term": "Referral plugin",
+          "position": 179,
+          "limit": 200,
+          "locale": "en_US"
+        },
+        {
+          "term": "Refer a friend",
+          "position": 41,
+          "limit": 106,
+          "locale": "en_US"
+        },
+        {
+          "term": "Referral rewards",
+          "position": 86,
+          "limit": 194,
+          "locale": "en_US"
+        },
+        {
+          "term": "Product referral links",
+          "position": 136,
+          "limit": 200,
+          "locale": "en_US"
+        },
+        {
+          "term": "Customer referrals",
+          "position": 97,
+          "limit": 200,
+          "locale": "en_US"
+        },
+        {
+          "term": "WooCommerce store credit",
+          "position": null,
+          "limit": 200,
+          "locale": "en_US"
+        },
+        {
+          "term": "AutomateWoo alternative",
+          "position": null,
+          "limit": 5,
+          "locale": "en_US"
+        },
+        {
+          "term": "Store credit",
+          "position": null,
+          "limit": 200,
+          "locale": "en_US"
+        },
+        {
+          "term": "Refer a friend plugin",
+          "position": 50,
+          "limit": 106,
+          "locale": "en_US"
+        },
+        {
+          "term": "Foomake Referrals",
+          "position": 1,
+          "limit": 1,
+          "locale": "en_US"
+        }
+      ]
+    }
+  ]
+}
