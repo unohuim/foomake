@@ -10,6 +10,7 @@ use App\Http\Controllers\Auth\IqHumanAuthorizationController;
 use App\Http\Controllers\IqSupportUploadController;
 use App\Models\GoogleSearchConsoleConnection;
 use App\Support\Billing\CommercialStripeBilling;
+use App\Support\Billing\ReferralsProLaunchCatalog;
 use App\Support\Billing\StripeBillingService;
 use App\Support\Inertia\WordPressDirectoryAnalytics;
 use App\Services\GoogleSearchConsoleReportService;
@@ -23,6 +24,10 @@ use Illuminate\Support\Facades\Schedule;
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
+
+Artisan::command('iq:inspect-production-persistence', function (ReferralsProLaunchCatalog $catalog): void {
+    $this->line(json_encode($catalog->inspectPersistence(), JSON_THROW_ON_ERROR));
+})->purpose('Read PostgreSQL persistence fingerprints without changing records.');
 
 Artisan::command('iq:prune-human-authorization', function (): void {
     $now = now()->timestamp;

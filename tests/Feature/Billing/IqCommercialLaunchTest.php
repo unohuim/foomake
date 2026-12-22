@@ -226,3 +226,23 @@ it('disables Referrals cancellation on an unexpectedly default portal without re
     Http::assertSent(fn ($request) => $request->method() === 'POST' && str_ends_with($request->url(), 'bpc_Fixture')
         && $request->data() === ['features' => ['subscription_cancel' => ['enabled' => 'false']]]);
 });
+
+it('returns masked read and write PostgreSQL evidence without provider calls or catalog mutations', function (): void {
+    if (DB::connection()->getDriverName() !== 'pgsql') {
+        $this->markTestSkipped('The persistence probe requires PostgreSQL.');
+    }
+    config(['app.key' => 'local-persistence-fixture-key']);
+    Http::fake();
+    $catalog = app(ReferralsProLaunchCatalog::class);
+    $before = DB::table('iq_referrals_launch_catalog')->sole();
+    $first = $catalog->inspectPersistence();
+    $second = $catalog->inspectPersistence();
+
+    expect($first['routes'])->toBe($second['routes'])
+        ->and($first['routes']['read'])->toBe($first['routes']['write'])
+        ->and($first['routes']['write']['seller_bound'])->toBeFalse()
+        ->and($first['routes']['write']['price_count'])->toBe(0)
+        ->and(json_encode($first, JSON_THROW_ON_ERROR))->not->toContain(DB::connection()->getDatabaseName());
+    expect((array) DB::table('iq_referrals_launch_catalog')->sole())->toBe((array) $before);
+    Http::assertNothingSent();
+});

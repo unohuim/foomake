@@ -59,6 +59,92 @@ final class ReferralsProLaunchCatalog
         ];
     }
 
+    /** Compare effective PostgreSQL routes without sending credentials or database identifiers. */
+    public function inspectPersistence(): array
+    {
+        $connection = DB::connection();
+        $key = (string) config('app.key');
+        if ($connection->getDriverName() !== 'pgsql' || $key === '') {
+            throw new DomainException('The persistence probe requires PostgreSQL and the application key.');
+        }
+        $fingerprint = static fn (string $label, array $value): string => substr(hash_hmac(
+            'sha256', 'fm-persistence:' . $label . ':' . json_encode($value, JSON_THROW_ON_ERROR), $key
+        ), 0, 20);
+        $sql = <<<'SQL'
+            SELECT current_database() AS database_name, current_user AS database_user,
+                   current_schema() AS schema_name, current_setting('search_path') AS search_path,
+                   inet_server_addr()::text AS server_address, current_setting('port') AS server_port,
+                   pg_postmaster_start_time()::text AS postmaster_started,
+                   (SELECT oid::text FROM pg_database WHERE datname = current_database()) AS database_oid,
+                   to_regclass('iq_referrals_launch_catalog')::oid::text AS catalog_oid,
+                   to_regclass('iq_wordpress_directory_observations')::oid::text AS directory_oid,
+                   CASE WHEN has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE')
+                        THEN (SELECT system_identifier::text FROM pg_catalog.pg_control_system()) END AS cluster_id,
+                   pg_is_in_recovery()::int AS in_recovery,
+                   current_setting('transaction_read_only') AS read_only,
+                   (SELECT (seller_id IS NOT NULL)::int FROM iq_referrals_launch_catalog
+                     WHERE revision = 'referrals-pro-launch-v1') AS seller_bound,
+                   (SELECT (SELECT count(*) FROM json_object_keys(COALESCE(stripe_prices::json, '{}'::json)))
+                      FROM iq_referrals_launch_catalog WHERE revision = 'referrals-pro-launch-v1') AS price_count,
+                   (SELECT verified_at FROM iq_referrals_launch_catalog
+                     WHERE revision = 'referrals-pro-launch-v1') AS catalog_verified_at,
+                   (SELECT max(collected_at) FROM iq_wordpress_directory_observations
+                     WHERE plugin_slug = '_publisher' AND kind LIKE 'sync-ok-%') AS directory_success_at,
+                   (SELECT max(collected_at) FROM iq_wordpress_directory_observations
+                     WHERE plugin_slug = '_publisher' AND kind IN ('sync-ok-scheduled', 'sync-ok-github-scheduled')) AS directory_scheduled_at,
+                   (SELECT max(observed_on) FROM iq_wordpress_directory_observations
+                     WHERE plugin_slug = 'foomake-referrals' AND kind = 'downloads') AS latest_download_day,
+                   (SELECT max(observed_on) FROM iq_wordpress_directory_observations
+                     WHERE plugin_slug = 'foomake-referrals' AND kind = 'search') AS latest_keyword_day
+            SQL;
+        $routes = [];
+        foreach (['read' => $connection->getReadPdo(), 'write' => $connection->getPdo()] as $kind => $pdo) {
+            $row = $pdo->query($sql)->fetch(\PDO::FETCH_ASSOC);
+            if (! is_array($row)) {
+                throw new DomainException('PostgreSQL did not return its persistence state.');
+            }
+            $routes[$kind] = [
+                'database' => $fingerprint('database', [$row['database_name'], $row['database_oid'], $row['schema_name'], $row['search_path']]),
+                'database_role' => $fingerprint('role', [$row['database_user']]),
+                'server' => $fingerprint('server', [$row['server_address'], $row['server_port'], $row['postmaster_started']]),
+                'cluster' => $row['cluster_id'] === null ? null : $fingerprint('cluster', [$row['cluster_id']]),
+                'relations' => $fingerprint('relations', [$row['catalog_oid'], $row['directory_oid']]),
+                'in_recovery' => (bool) $row['in_recovery'],
+                'read_only' => $row['read_only'] === 'on',
+                'seller_bound' => (bool) $row['seller_bound'],
+                'price_count' => (int) $row['price_count'],
+                'catalog_verified_at' => $row['catalog_verified_at'],
+                'directory_success_at' => $row['directory_success_at'],
+                'directory_scheduled_at' => $row['directory_scheduled_at'],
+                'latest_download_day' => $row['latest_download_day'],
+                'latest_keyword_day' => $row['latest_keyword_day'],
+            ];
+        }
+        $queue = (string) config('queue.default');
+        $queueConfig = (array) config('queue.connections.' . $queue, []);
+        $targets = ['driver', 'host', 'port', 'database', 'search_path'];
+
+        return [
+            'observed_at' => now('UTC')->toIso8601String(),
+            'runtime' => app()->runningInConsole() ? 'console' : 'http',
+            'app_key_tag' => $fingerprint('key', []),
+            'app_node' => $fingerprint('node', [gethostname()]),
+            'release_path' => $fingerprint('release', [realpath(base_path())]),
+            'cached_configuration' => app()->configurationIsCached(),
+            'configured_database' => $fingerprint('configuration', [
+                array_map($connection->getConfig(...), $targets),
+                array_intersect_key((array) $connection->getConfig('read'), array_flip($targets)),
+                array_intersect_key((array) $connection->getConfig('write'), array_flip($targets)),
+            ]),
+            'configured_database_url' => filled(config('database.connections.' . $connection->getName() . '.url')),
+            'queue_driver' => $queueConfig['driver'] ?? null,
+            'queue_database' => ($queueConfig['driver'] ?? null) === 'database'
+                ? ($queueConfig['connection'] ?? $connection->getName()) === $connection->getName() : null,
+            'transaction_depth' => $connection->transactionLevel(),
+            'routes' => $routes,
+        ];
+    }
+
     /** Probe the live purchase prerequisites without creating provider objects or returning secrets. */
     public function inspectReadiness(): array
     {

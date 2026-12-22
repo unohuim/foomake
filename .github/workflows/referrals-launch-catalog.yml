@@ -11,6 +11,7 @@ on:
           - inspect
           - prepare
           - readiness
+          - persistence
           - prepare-billing
           - protect-default-portal
 
@@ -34,9 +35,20 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$CATALOG_CREDENTIAL"
-          curl --fail-with-body --silent --show-error --max-time 175 \
+          run_probe() {
+            curl --fail-with-body --silent --show-error --max-time "$1" \
             --request POST \
             --header "Authorization: Bearer $CATALOG_CREDENTIAL" \
             --header "Accept: application/json" \
             --header "X-Foomake-Catalog-Mode: $CATALOG_MODE" \
             https://foomake.com/internal/referrals-launch-catalog
+            printf '\n'
+          }
+          if [ "$CATALOG_MODE" = persistence ]; then
+            for attempt in 1 2 3; do
+              run_probe 20
+              if [ "$attempt" != 3 ]; then sleep 3; fi
+            done
+          else
+            run_probe 175
+          fi
