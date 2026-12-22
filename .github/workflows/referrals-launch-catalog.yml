@@ -1,0 +1,39 @@
+name: Prepare Referrals Pro Stripe catalog
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Verify the existing seller or prepare inactive Referrals Pro prices
+        required: true
+        type: choice
+        options:
+          - inspect
+          - prepare
+
+permissions: {}
+
+concurrency:
+  group: referrals-launch-stripe-catalog
+  cancel-in-progress: false
+
+jobs:
+  verify-catalog:
+    if: github.repository == 'unohuim/foomake' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify or prepare the inactive Stripe catalog
+        shell: bash
+        env:
+          CATALOG_CREDENTIAL: ${{ secrets.FOOMAKE_REFERRALS_CATALOG }}
+          CATALOG_MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          test -n "$CATALOG_CREDENTIAL"
+          curl --fail-with-body --silent --show-error --max-time 175 \
+            --request POST \
+            --header "Authorization: Bearer $CATALOG_CREDENTIAL" \
+            --header "Accept: application/json" \
+            --header "X-Foomake-Catalog-Mode: $CATALOG_MODE" \
+            https://foomake.com/internal/referrals-launch-catalog

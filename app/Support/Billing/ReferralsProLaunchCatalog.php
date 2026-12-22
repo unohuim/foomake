@@ -1,0 +1,252 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Support\Billing;
+
+use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use DomainException;
+
+/**
+ * Prepare the approved Referrals Pro schedule on the existing Stripe seller.
+ */
+final class ReferralsProLaunchCatalog
+{
+    private const TABLE = 'iq_referrals_launch_catalog';
+    private const PRODUCT = 'prod_foomake_referrals_pro';
+    private const PURPOSE = 'foomake_referrals_pro';
+
+    /** Resolve the checked-in price schedule in integer minor units. */
+    public function manifest(): array
+    {
+        return json_decode($this->source(), true, flags: JSON_THROW_ON_ERROR);
+    }
+
+    /** Summarize the approved price book and account binding for the verified publisher. */
+    public function overview(): array
+    {
+        $manifest = $this->manifest();
+        $row = $this->record($manifest);
+
+        return [
+            ...$manifest,
+            'foundingEnrollment' => (bool) $row->founding_enrollment,
+            'foundingChangedAt' => $row->founding_changed_at,
+            'seller' => $row->seller_name,
+            'sellerId' => $row->seller_id,
+            'verifiedAt' => $row->verified_at,
+            'preparedAt' => $row->prepared_at,
+            'stripeProduct' => $row->stripe_product_id,
+            'stripePrices' => json_decode($row->stripe_prices ?? '{}', true, flags: JSON_THROW_ON_ERROR),
+            'salesEnabled' => false,
+        ];
+    }
+
+    /** Record enrollment policy without changing subscriptions or publishing an offer. */
+    public function setFoundingEnrollment(bool $open, int $actor): void
+    {
+        $manifest = $this->manifest();
+        $this->record($manifest);
+
+        DB::table(self::TABLE)->where('revision', $manifest['revision'])->where('founding_enrollment', '!=', $open)->update([
+            'founding_enrollment' => $open,
+            'founding_changed_by' => $actor,
+            'founding_changed_at' => now('UTC'),
+        ]);
+    }
+
+    /** Verify the existing seller or create only inactive products and prices. */
+    public function prepare(bool $provision): array
+    {
+        $lock = Cache::lock('iq-referrals-launch-stripe-catalog', 180);
+        if (! $lock->get()) {
+            throw new DomainException('Another Stripe catalog check is running.');
+        }
+
+        try {
+            $manifest = $this->manifest();
+            $row = $this->record($manifest);
+            if ($provision && $row->verified_at === null) {
+                throw new DomainException('Verify the existing Stripe seller before preparing prices.');
+            }
+            $stripe = $this->stripe();
+            $account = $this->verifiedSeller($stripe);
+            if ($row->seller_id !== null && $row->seller_id !== $account['id']) {
+                throw new DomainException('The Stripe account differs from the previously verified seller.');
+            }
+            $query = DB::table(self::TABLE)->where('revision', $manifest['revision']);
+            $query->update([
+                'seller_id' => $account['id'],
+                'seller_name' => $account['name'],
+                'seller_charges_enabled' => $account['charges_enabled'],
+                'verified_at' => now('UTC'),
+            ]);
+            $mapped = json_decode($row->stripe_prices ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+            if ($provision) {
+                $this->prepareProduct($stripe, $manifest['revision']);
+                $query->update(['stripe_product_id' => self::PRODUCT]);
+                $mapped = $this->preparePrices($stripe, $manifest, $mapped);
+                $query->update([
+                    'stripe_prices' => json_encode($mapped, JSON_THROW_ON_ERROR),
+                    'prepared_at' => $row->prepared_at ?? now('UTC'),
+                ]);
+            }
+
+            return [
+                'catalog_revision' => $manifest['revision'],
+                'seller_account_suffix' => substr($account['id'], -6),
+                'seller_charges_enabled' => $account['charges_enabled'],
+                'price_schedules' => count($mapped),
+                'catalog_prepared' => $provision || $row->prepared_at !== null,
+                'sales_enabled' => false,
+            ];
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /** Reuse the production integration while verifying its actual MRP seller anchor. */
+    private function stripe(): PendingRequest
+    {
+        $key = (string) config('services.stripe.secret');
+        if (! app()->environment('production') || ! preg_match('/^(?:sk|rk)_live_/', $key)) {
+            throw new DomainException('The existing production Stripe credential is unavailable.');
+        }
+
+        return Http::baseUrl('https://api.stripe.com/v1/')->withToken($key)->asForm()
+            ->acceptJson()->withoutRedirecting()->connectTimeout(3)->timeout(8);
+    }
+
+    /** Identify the account and require the existing live MRP recurring Price in that account. */
+    private function verifiedSeller(PendingRequest $stripe): array
+    {
+        $mrp = (string) config('services.stripe.subscription_price_id');
+        if (! preg_match('/^price_[A-Za-z0-9]+$/D', $mrp)) {
+            throw new DomainException('The existing MRP Stripe Price is not configured.');
+        }
+        $account = $stripe->get('account');
+        $price = $stripe->get('prices/' . rawurlencode($mrp));
+        $id = $account->json('id');
+        if (! $account->successful() || $account->json('object') !== 'account' || ! is_string($id)
+            || ! preg_match('/^acct_[A-Za-z0-9]+$/D', $id) || ! $price->successful()
+            || $price->json('id') !== $mrp || $price->json('livemode') !== true || $price->json('type') !== 'recurring') {
+            throw new DomainException('Stripe did not verify the existing live seller and MRP Price.');
+        }
+
+        return [
+            'id' => $id,
+            'name' => mb_substr((string) ($account->json('business_profile.name') ?? $account->json('settings.dashboard.display_name') ?? ''), 0, 180),
+            'charges_enabled' => $account->json('charges_enabled') === true,
+        ];
+    }
+
+    /** Use one stable private product, rejecting unexpected existing account state. */
+    private function prepareProduct(PendingRequest $stripe, string $revision): void
+    {
+        $response = $stripe->get('products/' . self::PRODUCT);
+        if ($response->status() === 404 && $response->json('error.code') === 'resource_missing') {
+            $response = (clone $stripe)->withHeader('Idempotency-Key', $revision . '-product')->post('products', [
+                'id' => self::PRODUCT,
+                'active' => 'false',
+                'name' => 'Foomake Referrals Pro',
+                'description' => 'Premium WooCommerce referral operations by Foomake.',
+                'unit_label' => 'website',
+                'metadata' => ['foomake_catalog' => self::PURPOSE],
+            ]);
+        }
+        if (! $response->successful() || $response->json('id') !== self::PRODUCT
+            || $response->json('livemode') !== true || $response->json('active') !== false
+            || $response->json('metadata.foomake_catalog') !== self::PURPOSE) {
+            throw new DomainException('Stripe did not verify an inactive Foomake Referrals Pro product.');
+        }
+    }
+
+    /** Resolve immutable lookup keys, including when a previous request stopped midway. */
+    private function preparePrices(PendingRequest $stripe, array $manifest, array $mapped): array
+    {
+        foreach (['USD', 'CAD'] as $currency) {
+            foreach (['regular', 'founding'] as $schedule) {
+                foreach (['month', 'year'] as $interval) {
+                    $key = strtolower($currency) . '_' . $schedule . '_' . $interval;
+                    $lookup = str_replace('-', '_', $manifest['revision']) . '_' . $key;
+                    $tiers = [];
+                    foreach ($manifest['tiers'] as $tier) {
+                        $tiers[] = [
+                            'up_to' => $tier['maximum'] === $manifest['maximum_sites'] ? 'inf' : $tier['maximum'],
+                            'unit_amount' => $tier[$currency][$schedule][$interval],
+                        ];
+                    }
+
+                    $id = $this->preparePrice($stripe, strtolower($currency), $interval, $lookup, $tiers);
+                    if (isset($mapped[$key]) && $mapped[$key] !== $id) {
+                        throw new DomainException('The approved Stripe Price reference changed unexpectedly.');
+                    }
+                    $mapped[$key] = $id;
+                }
+            }
+        }
+
+        return $mapped;
+    }
+
+    /** Reconcile a price against the exact inactive live Stripe object. */
+    private function preparePrice(PendingRequest $stripe, string $currency, string $interval, string $lookup, array $tiers): string
+    {
+        $list = $stripe->get('prices', [
+            'active' => 'false', 'lookup_keys' => [$lookup], 'expand' => ['data.tiers'], 'limit' => 2,
+        ]);
+        $found = $list->json('data');
+        if (! $list->successful() || ! is_array($found) || count($found) > 1 || $list->json('has_more') !== false) {
+            throw new DomainException('Stripe did not return a unique approved Price lookup.');
+        }
+        $price = $found[0] ?? null;
+        if ($price === null) {
+            $created = (clone $stripe)->withHeader('Idempotency-Key', $lookup)->post('prices', [
+                'active' => 'false', 'product' => self::PRODUCT, 'currency' => $currency,
+                'billing_scheme' => 'tiered', 'tiers_mode' => 'volume', 'recurring' => ['interval' => $interval],
+                'tax_behavior' => 'exclusive', 'tiers' => $tiers, 'lookup_key' => $lookup, 'expand' => ['tiers'],
+            ]);
+            if (! $created->successful()) {
+                throw new DomainException('Stripe could not prepare an inactive Referrals Pro Price.');
+            }
+            $price = $created->json();
+        }
+
+        $actual = $price['tiers'] ?? null;
+        $actualTiers = is_array($actual) ? array_map(static fn (array $tier): array => [
+            'up_to' => $tier['up_to'] ?? 'inf', 'unit_amount' => $tier['unit_amount'] ?? null,
+        ], $actual) : [];
+        $id = $price['id'] ?? null;
+        if (! is_string($id) || ! preg_match('/^price_[A-Za-z0-9]+$/D', $id)
+            || ($price['livemode'] ?? false) !== true || ($price['active'] ?? null) !== false
+            || ($price['product'] ?? null) !== self::PRODUCT || ($price['lookup_key'] ?? null) !== $lookup
+            || ($price['currency'] ?? null) !== $currency || ($price['recurring']['interval'] ?? null) !== $interval
+            || ($price['recurring']['interval_count'] ?? null) !== 1 || ($price['recurring']['usage_type'] ?? null) !== 'licensed'
+            || ($price['billing_scheme'] ?? null) !== 'tiered' || ($price['tiers_mode'] ?? null) !== 'volume'
+            || ($price['tax_behavior'] ?? null) !== 'exclusive' || $actualTiers !== $tiers
+            || collect($actual)->contains(static fn (array $tier): bool => ! empty($tier['flat_amount']))) {
+            throw new DomainException('The Stripe Price does not match the approved inactive volume schedule.');
+        }
+
+        return $id;
+    }
+
+    /** Refuse silently altered approved amounts or missing migrations. */
+    private function record(array $manifest): object
+    {
+        $row = DB::table(self::TABLE)->where('revision', $manifest['revision'])->first();
+        if (! $row || ! hash_equals($row->manifest_digest, hash('sha256', $this->source()))) {
+            throw new DomainException('Run the approved Referrals Pro catalog migration before preparing prices.');
+        }
+
+        return $row;
+    }
+
+    private function source(): string
+    {
+        return file_get_contents(database_path('data/referrals-pro-launch-prices.json'));
+    }
+}

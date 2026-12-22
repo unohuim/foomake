@@ -6,9 +6,11 @@ namespace App\Http\Controllers;
 
 use App\Models\CommercialCatalogProduct;
 use App\Support\Billing\CommercialStripeBilling;
+use App\Support\Billing\ReferralsProLaunchCatalog;
 use App\Support\Inertia\AuthShellPayloadBuilder;
 use App\Support\Inertia\WordPressDirectoryAnalytics;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\Cursor;
@@ -19,6 +21,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
+use DomainException;
 
 final class IqCatalogController extends Controller
 {
@@ -77,7 +80,7 @@ final class IqCatalogController extends Controller
             try {
                 $currency = strtolower($request->query('currency', 'USD'));
                 $entry['prices'] = [...$billing->testPriceTiers($currency, 'month'), ...$billing->testPriceTiers($currency, 'year')];
-            } catch (\RuntimeException) {
+            } catch (\DomainException) {
                 return $this->problem('price_unavailable', 'Sandbox pricing is unavailable.', 503);
             }
         }
@@ -86,8 +89,12 @@ final class IqCatalogController extends Controller
     }
 
     /** Show catalog management for the publisher only. */
-    public function publisher(Request $request, AuthShellPayloadBuilder $shell, WordPressDirectoryAnalytics $analytics): Response
-    {
+    public function publisher(
+        Request $request,
+        AuthShellPayloadBuilder $shell,
+        WordPressDirectoryAnalytics $analytics,
+        ReferralsProLaunchCatalog $launchCatalog
+    ): Response {
         Gate::authorize('commercial-publisher-manage');
         $selected = $request->query('product');
 
@@ -97,6 +104,8 @@ final class IqCatalogController extends Controller
             'synchronization' => $analytics->synchronizationStatus(),
             'syncUrl' => route('admin.iq-commercial.catalog.sync', absolute: false),
             'selectedProductSlug' => is_string($selected) ? $selected : '',
+            'launchPricing' => $launchCatalog->overview(),
+            'foundingEnrollmentUrl' => route('admin.iq-commercial.catalog.founding-enrollment', absolute: false),
             'sandboxPriceMode' => app()->environment(['local', 'testing']),
             'referralsProSource' => json_decode(file_get_contents(database_path('data/referrals-pro-catalog-source.json')), true, flags: JSON_THROW_ON_ERROR),
             'referralsProReleases' => DB::table('iq_publisher_releases')->whereIn('product_id', ['foomake-referrals', 'foomake-referrals-pro'])
@@ -112,6 +121,34 @@ final class IqCatalogController extends Controller
             ),
             'storeUrl' => route('admin.iq-commercial.catalog.store', absolute: false),
         ]);
+    }
+
+    /** Change enrollment for new founders without modifying existing subscriptions. */
+    public function setFoundingEnrollment(Request $request, ReferralsProLaunchCatalog $catalog): RedirectResponse
+    {
+        Gate::authorize('commercial-publisher-manage');
+        $input = $request->validate(['open' => ['required', 'boolean'], 'password' => ['required', 'current_password:web']]);
+        $catalog->setFoundingEnrollment((bool) $input['open'], (int) $request->user()->getAuthIdentifier());
+
+        return to_route('admin.iq-commercial.catalog', ['product' => 'foomake-referrals-pro']);
+    }
+
+    /** Gate seller verification and inactive preparation behind the designated automation credential. */
+    public function launchStripeCatalog(Request $request, ReferralsProLaunchCatalog $catalog): JsonResponse
+    {
+        $digest = (string) config('services.iq.referrals_catalog_digest');
+        $token = $request->bearerToken();
+        abort_unless(preg_match('/^[a-f0-9]{64}$/D', $digest) && is_string($token)
+            && preg_match('/^[A-Za-z0-9_-]{64}$/D', $token) && hash_equals($digest, hash('sha256', $token)), 403);
+        $mode = $request->header('X-Foomake-Catalog-Mode');
+        abort_unless(in_array($mode, ['inspect', 'prepare'], true), 422);
+        try {
+            return response()->json($catalog->prepare($mode === 'prepare'));
+        } catch (ConnectionException) {
+            return response()->json(['message' => 'Stripe is unreachable from the production app.'], 503);
+        } catch (DomainException $exception) {
+            return response()->json(['message' => $exception->getMessage()], 409);
+        }
     }
 
     /** Let a verified publisher run the same import as the scheduled collector. */

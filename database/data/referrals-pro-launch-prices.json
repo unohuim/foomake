@@ -1,0 +1,10 @@
+{
+    "revision": "referrals-pro-launch-v1",
+    "maximum_sites": 24,
+    "tiers": [
+        {"minimum": 1, "maximum": 1, "USD": {"regular": {"month": 1500, "year": 13200}, "founding": {"month": 1100, "year": 9600}}, "CAD": {"regular": {"month": 2000, "year": 17500}, "founding": {"month": 1500, "year": 13100}}},
+        {"minimum": 2, "maximum": 4, "USD": {"regular": {"month": 1300, "year": 11400}, "founding": {"month": 950, "year": 8300}}, "CAD": {"regular": {"month": 1750, "year": 15300}, "founding": {"month": 1300, "year": 11400}}},
+        {"minimum": 5, "maximum": 9, "USD": {"regular": {"month": 1100, "year": 9600}, "founding": {"month": 800, "year": 7000}}, "CAD": {"regular": {"month": 1500, "year": 13100}, "founding": {"month": 1100, "year": 9600}}},
+        {"minimum": 10, "maximum": 24, "USD": {"regular": {"month": 900, "year": 7900}, "founding": {"month": 650, "year": 5700}}, "CAD": {"regular": {"month": 1250, "year": 11000}, "founding": {"month": 900, "year": 7900}}}
+    ]
+}

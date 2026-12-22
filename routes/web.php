@@ -108,6 +108,11 @@ Route::post('/internal/wordpress-directory-sync', [IqCatalogController::class, '
         ValidateCsrfToken::class, VerifyCsrfToken::class])
     ->middleware('throttle:3,1,iq-directory-runner');
 
+Route::post('/internal/referrals-launch-catalog', [IqCatalogController::class, 'launchStripeCatalog'])
+    ->withoutMiddleware([CaptureVisitorAttribution::class, StartSession::class, ShareErrorsFromSession::class,
+        ValidateCsrfToken::class, VerifyCsrfToken::class])
+    ->middleware('throttle:3,1,iq-referrals-launch-catalog');
+
 Route::post('/billing/stripe/webhook', [BillingWebhookController::class, 'store'])
     ->withoutMiddleware([CaptureVisitorAttribution::class, ValidateCsrfToken::class, VerifyCsrfToken::class])
     ->name('billing.stripe.webhook');
@@ -205,6 +210,8 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         ->name('admin.iq-commercial.catalog');
     Route::post('/admin/iq-commercial/catalog/sync', [IqCatalogController::class, 'sync'])
         ->middleware('throttle:3,1,iq-catalog-sync')->name('admin.iq-commercial.catalog.sync');
+    Route::post('/admin/iq-commercial/catalog/founding-enrollment', [IqCatalogController::class, 'setFoundingEnrollment'])
+        ->middleware('throttle:8,1,iq-founding-enrollment')->name('admin.iq-commercial.catalog.founding-enrollment');
     Route::post('/admin/iq-commercial/catalog', [IqCatalogController::class, 'store'])
         ->middleware('throttle:12,1')
         ->name('admin.iq-commercial.catalog.store');

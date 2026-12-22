@@ -15,9 +15,19 @@ const props = defineProps({
     sandboxPriceMode: { type: Boolean, required: true },
     referralsProSource: { type: Object, required: true },
     referralsProReleases: { type: Array, required: true },
+    launchPricing: { type: Object, required: true },
+    foundingEnrollmentUrl: { type: String, required: true },
 });
 
 const directorySync = useForm({});
+const launchCurrency = ref("CAD");
+const enrollment = useForm({ password: "" });
+
+function saveEnrollment() {
+    enrollment.transform(({ password }) => ({ password, open: !props.launchPricing.foundingEnrollment }))
+        .post(props.foundingEnrollmentUrl, { preserveScroll: true, onFinish: () => enrollment.reset() });
+}
+
 const listingFor = (record) => props.directoryListings.find((listing) => listing.slug === record.slug
     || record.editions.some((edition) => edition.distribution === "directory" && edition.slug === listing.slug));
 const formattedRun = (run) => new Intl.DateTimeFormat(undefined, {
@@ -204,6 +214,71 @@ if (initialProduct) edit(initialProduct);
                 </section>
 
                 <div class="space-y-4">
+                <section v-if="product?.slug === 'foomake-referrals-pro'" aria-labelledby="approved-launch-pricing"
+                    class="space-y-4 rounded-xl border border-slate-200 bg-white p-4">
+                    <div class="flex flex-wrap items-end justify-between gap-2">
+                        <div>
+                            <h2 id="approved-launch-pricing" class="font-semibold">Approved launch pricing</h2>
+                            <p class="text-sm text-slate-600">Per website before tax. The selected tier applies to every site.</p>
+                        </div>
+                        <label class="text-sm font-semibold">Currency
+                            <select v-model="launchCurrency" class="ml-1 rounded-lg border-slate-300 text-sm">
+                                <option>CAD</option><option>USD</option>
+                            </select>
+                        </label>
+                    </div>
+                    <ul class="grid gap-2 sm:grid-cols-2">
+                        <li v-for="tier in launchPricing.tiers" :key="tier.minimum" class="rounded-lg border border-slate-200 p-3 text-sm">
+                            <h3 class="mb-2 font-semibold">
+                                {{ tier.minimum === tier.maximum ? "1 website" : `${tier.minimum}–${tier.maximum} websites` }}
+                            </h3>
+                            <dl class="space-y-2">
+                                <div v-for="schedule in ['regular', 'founding']" :key="schedule">
+                                    <dt class="font-medium capitalize">{{ schedule }}</dt>
+                                    <dd class="text-slate-700">
+                                        {{ total(tier[launchCurrency][schedule].month, launchCurrency) }} / month ·
+                                        {{ total(tier[launchCurrency][schedule].year, launchCurrency) }} / year
+                                    </dd>
+                                    <dd class="text-xs text-slate-600">
+                                        {{ total(tier[launchCurrency][schedule].month * 12 - tier[launchCurrency][schedule].year, launchCurrency) }}
+                                        less per site per year with annual billing
+                                    </dd>
+                                </div>
+                            </dl>
+                        </li>
+                    </ul>
+                    <p class="rounded-lg bg-amber-50 p-2 text-sm text-amber-900">
+                        25 or more websites require contacting sales. Some approved tier changes lower the total cost as site quantity increases.
+                    </p>
+                    <dl class="space-y-1 text-sm text-slate-700">
+                        <div><dt class="inline font-semibold">Pricing revision </dt><dd class="inline">{{ launchPricing.revision }}</dd></div>
+                        <div>
+                            <dt class="inline font-semibold">Production Stripe catalog </dt>
+                            <dd v-if="launchPricing.preparedAt" class="inline">
+                                {{ Object.keys(launchPricing.stripePrices).length }} inactive price schedules prepared
+                            </dd>
+                            <dd v-else class="inline">Preparation pending</dd>
+                        </div>
+                        <div v-if="launchPricing.sellerId">
+                            <dt class="inline font-semibold">Verified seller </dt>
+                            <dd class="inline">{{ launchPricing.seller || "Stripe account" }} · {{ launchPricing.sellerId.slice(-6) }}</dd>
+                        </div>
+                        <div><dt class="inline font-semibold">Commercial sales </dt><dd class="inline">Disabled</dd></div>
+                    </dl>
+                    <form class="space-y-2 border-t border-slate-200 pt-3" @submit.prevent="saveEnrollment">
+                        <h3 class="text-sm font-semibold">New founding enrollment {{ launchPricing.foundingEnrollment ? "open at launch" : "closed" }}</h3>
+                        <p class="text-sm text-slate-600">Changes apply to new enrollment. Existing eligible customers retain founding prices while they remain subscribed.</p>
+                        <label class="block text-sm">Confirm your password
+                            <input v-model="enrollment.password" type="password" autocomplete="current-password" required
+                                class="mt-1 block w-full rounded-lg border-slate-300 sm:max-w-xs">
+                        </label>
+                        <p v-if="enrollment.errors.password" role="alert" class="text-sm text-red-800">{{ enrollment.errors.password }}</p>
+                        <button type="submit" :disabled="enrollment.processing"
+                            class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold disabled:opacity-50">
+                            {{ launchPricing.foundingEnrollment ? "Close new founding enrollment" : "Open new founding enrollment" }}
+                        </button>
+                    </form>
+                </section>
                 <section v-if="product?.slug === 'foomake-referrals-pro'" class="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
                     <h2 class="font-semibold">Referrals editions and releases</h2>
                     <dl class="grid gap-3 text-sm sm:grid-cols-2">

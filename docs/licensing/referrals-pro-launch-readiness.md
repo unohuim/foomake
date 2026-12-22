@@ -1,0 +1,17 @@
+# Referrals Pro launch pricing and activation gates
+
+The approved price book is [referrals-pro-launch-v1](../../database/data/referrals-pro-launch-prices.json). It contains fixed per-site amounts in integer minor units, exclusive of applicable tax. It has independent CAD and USD amounts for monthly and annual billing, in Regular and Founding schedules. All seats use the rate at the selected quantity tier. Annual savings are calculated from twelve actual monthly payments less the actual annual charge for the same schedule and quantity. The last self-serve quantity is 24. Sales-assisted terms apply at 25 or more.
+
+Approved price drops at certain volume boundaries are intentional. The Super Admin price book calls attention to these drops. A Stripe volume Price requires an open-ended terminal tier. That tier uses the approved rate for 10–24 sites. Before activating any offer, enforce 24 across quotes, confirmed Checkout, quantity adjustments, provider portal settings, settlement and entitlement issuance.
+
+## Founding enrollment and continuity
+
+The enrollment control governs new enrollment only. It has no scheduled expiry. Eligible subscribers retain their founding treatment for uninterrupted service and through authorized quantity changes, interval changes, and the approved grace and payment recovery window. Closing enrollment leaves existing eligible subscriptions alone. The purchase preview must disclose the actual charge and apply any annual savings to the customer's eligible schedule. The public Checkout and settled-subscription eligibility paths still require implementation and validation.
+
+Record eligibility durably against the subscription after verified payment. Preserve all historical Stripe references, including across changes. Eligibility after a confirmed cancellation is outside the uninterrupted policy. Resolve how an outstanding authorized Checkout behaves if founding enrollment closes before it settles, and whether independently owned subscriptions created on client handover can ever inherit founding eligibility. Existing agency billing and handover privacy rules continue to apply.
+
+## Stripe preparation and launch authorization
+
+The manually dispatched GitHub Actions workflow first verifies the configured live account using the application's existing Stripe integration and its existing live recurring MRP Price. Its preparation mode creates or verifies an inactive Product and eight inactive Stripe Price schedules. Both modes keep payment and publication disabled. The production workflow accepts only the named GitHub automation credential, which is separate from Stripe credentials and the directory collector. The publisher's price book shows preparation status. GitHub output omits the full Stripe account identifier, legal profile and credentials.
+
+Stripe catalog preparation is distinct from customer-facing pricing publication. Activation requires verified live Checkout and webhooks using the same seller, correctly scoped entitlement issuance and reconciliation, quantity enforcement, founding continuity, and subscription management that cannot modify MRP. An approved release digest, production signing and trust verification, compatibility and dependency checks, and an authorized private download must also be verified. Obtain one explicit approval for public sales activation and publication of the verified artifact. No live customer charge is needed to prepare pricing.
