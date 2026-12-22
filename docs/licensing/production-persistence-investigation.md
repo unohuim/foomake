@@ -31,6 +31,8 @@ The read-only December 22 probe at 17:49 UTC found the 17:23 diagnostic marker a
 
 ## Verify recovery points before deployment or recovery
 
+The owner has since confirmed there is no historical MRP or customer data to recover. For this launch, use the [current-only PostgreSQL backup procedure](current-postgresql-recovery-point.md). The historical comparison below remains incident guidance.
+
 Obtain the production PostgreSQL backup inventory from the authorized operator. Record the last successful backup before the earliest known destructive deployment, the current post-fix recovery point, and any available WAL/PITR window. Record UTC time, database and schema coverage, archive integrity and isolated restore verification. For a PostgreSQL custom-format dump, `pg_restore --list` can check the table of contents. Verify the archive by restoring only into a designated isolated instance. Keep the original backups and current production database intact. [PostgreSQL archive verification](https://www.postgresql.org/docs/current/app-pgrestore.html)
 
 Compare the isolated pre-incident copy with the preserved current state. Use aggregate checks and restricted identifier matching for tenants, memberships, roles, Stripe bindings, materials, inventory and movements, purchase and sales orders, recipes and production records, and IQ installations, allocations, release records and support cases. Reconcile financial gaps against the existing Stripe seller. Seed and migration resets can reuse numeric keys. Match business identities and ownership before proposing any missing-row import. Record mismatches and any fresh writes made after the incident. A production restore or overwrite requires separate authorization.
