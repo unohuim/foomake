@@ -1,10 +1,10 @@
 # Current production PostgreSQL recovery point
 
-The owner confirmed that historical business-data recovery is unnecessary. Create the recovery point from the current production database before triggering the next deployment or running either recovery workflow.
+The owner manages production backups and has authorized the Referrals rollout without backup verification. Historical business-data recovery is outside this rollout. This procedure is available when the owner wants a current database recovery point.
 
 Use the existing backup service if one is configured. If it is unavailable, run the command below from the active production Laravel release using its normal service account and configuration. It uses the live PostgreSQL primary, creates a custom-format dump outside the release tree in the account’s private `~/.foomake-recovery` directory, checks the archive contents, and tests reading the full archive. The command prints only a verification receipt. Retain the archive in the approved backup location. Share the receipt, with no credentials or archive contents.
 
-The command was rehearsed on disposable PostgreSQL and the archive restored successfully into a separate disposable database. A production receipt is still required.
+The command was rehearsed on disposable PostgreSQL and the archive restored successfully into a separate disposable database. The printed receipt is available for the owner’s backup records.
 
 ```bash
 php artisan tinker --execute='
@@ -64,4 +64,4 @@ try {
 }'
 ```
 
-After the recovery point is verified, compare the existing diagnostic marker across the normal GitHub-triggered deployment. Recover the missing bindings and directory snapshots using the [production persistence runbook](production-persistence-investigation.md). Keep the production database and current Stripe objects in place.
+For launch durability verification, compare the existing diagnostic marker across the normal GitHub-triggered deployment. Recover the missing bindings and directory snapshots using the [production persistence runbook](production-persistence-investigation.md). Keep the production database and current Stripe objects in place.

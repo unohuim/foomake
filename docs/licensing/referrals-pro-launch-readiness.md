@@ -1,5 +1,7 @@
 # Referrals Pro launch pricing and activation gates
 
+Production backup management belongs to the owner. On December 22 the owner authorized proceeding without backup verification. The [production persistence checks](production-persistence-investigation.md) remain part of launch acceptance.
+
 The approved price book is [referrals-pro-launch-v1](../../database/data/referrals-pro-launch-prices.json). It contains fixed per-site amounts in integer minor units, exclusive of applicable tax. It has independent CAD and USD amounts for monthly and annual billing, in Regular and Founding schedules. All seats use the rate at the selected quantity tier. Annual savings are calculated from twelve actual monthly payments less the actual annual charge for the same schedule and quantity. The last self-serve quantity is 24. Sales-assisted terms apply at 25 or more.
 
 Approved price drops at certain volume boundaries are intentional. The Super Admin price book calls attention to these drops. A Stripe volume Price requires an open-ended terminal tier. That tier uses the approved rate for 10–24 sites. Before activating any offer, enforce 24 across quotes, confirmed Checkout, quantity adjustments, provider portal settings, settlement and entitlement issuance.
