@@ -87,6 +87,33 @@ it('refuses commercial test checkout with live-mode credentials', function (): v
     Http::assertNothingSent();
 });
 
+it('quotes every site at the launch volume rate and stops self-serve billing above 24 sites', function (): void {
+    $tenant = Tenant::factory()->create();
+    Http::fake([
+        'api.stripe.com/v1/prices/price_fixture*' => Http::response([
+            'id' => 'price_fixture', 'livemode' => false, 'active' => true, 'currency' => 'cad',
+            'recurring' => ['interval' => 'month'], 'tiers_mode' => 'volume',
+            'tiers' => [
+                ['up_to' => 1, 'unit_amount' => 1500],
+                ['up_to' => 4, 'unit_amount' => 1300],
+                ['up_to' => 9, 'unit_amount' => 1100],
+                ['up_to' => null, 'unit_amount' => 900],
+            ],
+        ]),
+    ]);
+    $billing = app(CommercialStripeBilling::class);
+    expect($billing->quote('cad', 'month', 9)['amount'])->toBe(9900)
+        ->and($billing->quote('cad', 'month', 10)['amount'])->toBe(9000)
+        ->and($billing->quote('cad', 'month', 24)['amount'])->toBe(21600);
+    expect($billing->testPriceTiers('cad', 'month')[3]['maximum_sites'])->toBe(24);
+    expect(fn () => $billing->quote('cad', 'month', 25))->toThrow(RuntimeException::class);
+    expect(fn () => $billing->start($tenant, 'cad', 'month', 25))->toThrow(RuntimeException::class);
+    expect(fn () => $billing->previewBillingChange((object) [], 25, 'month', now()->timestamp))
+        ->toThrow(RuntimeException::class);
+    Http::assertSentCount(4);
+    $this->assertDatabaseCount('commercial_billing_agreements', 0);
+});
+
 it('opens the configured recovery portal and schedules nonrenewal without removing paid-through access', function (): void {
     $tenant = Tenant::factory()->create();
     $end = now()->addMonth()->timestamp;

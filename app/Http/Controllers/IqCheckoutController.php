@@ -8,6 +8,7 @@ use App\Models\Tenant;
 use App\Models\User;
 use App\Support\Billing\CommercialStripeBilling;
 use App\Support\Billing\IqHumanSession;
+use App\Support\Billing\ReferralsProLaunchCatalog;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -35,7 +36,7 @@ final class IqCheckoutController extends Controller
             'edition_slug' => ['required', Rule::in(['foomake-referrals-pro'])],
             'currency' => ['required', Rule::in(['CAD', 'USD'])],
             'interval' => ['required', Rule::in(['month', 'year'])],
-            'production_sites' => ['required', 'integer', 'min:1', 'max:100'],
+            'production_sites' => ['required', 'integer', 'min:1', 'max:' . ReferralsProLaunchCatalog::MAXIMUM_SELF_SERVE_SITES],
             'intended_for' => ['required', Rule::in(['own_business', 'client'])],
             'handover_id' => ['prohibited_unless:intended_for,own_business', 'uuid'],
             'client_id' => ['prohibited_unless:intended_for,client', 'uuid'],

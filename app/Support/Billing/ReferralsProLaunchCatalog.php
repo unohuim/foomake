@@ -15,6 +15,8 @@ use DomainException;
  */
 final class ReferralsProLaunchCatalog
 {
+    public const MAXIMUM_SELF_SERVE_SITES = 24;
+
     private const TABLE = 'iq_referrals_launch_catalog';
     private const PRODUCT = 'prod_foomake_referrals_pro';
     private const PURPOSE = 'foomake_referrals_pro';
@@ -22,7 +24,12 @@ final class ReferralsProLaunchCatalog
     /** Resolve the checked-in price schedule in integer minor units. */
     public function manifest(): array
     {
-        return json_decode($this->source(), true, flags: JSON_THROW_ON_ERROR);
+        $manifest = json_decode($this->source(), true, flags: JSON_THROW_ON_ERROR);
+        if (($manifest['maximum_sites'] ?? null) !== self::MAXIMUM_SELF_SERVE_SITES) {
+            throw new DomainException('The launch price book and self-service quantity limit disagree.');
+        }
+
+        return $manifest;
     }
 
     /** Summarize the approved price book and account binding for the verified publisher. */

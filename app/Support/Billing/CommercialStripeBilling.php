@@ -152,7 +152,8 @@ final class CommercialStripeBilling
         $prices = json_decode((string) config('services.stripe.commercial_test_prices'), true);
         $price = $prices[$currency][$interval] ?? null;
         if (! in_array($currency, ['cad', 'usd'], true) || ! in_array($interval, ['month', 'year'], true)
-            || $quantity < 1 || $quantity > 100 || ! is_string($price) || ! str_starts_with($price, 'price_')) {
+            || $quantity < 1 || $quantity > ReferralsProLaunchCatalog::MAXIMUM_SELF_SERVE_SITES
+            || ! is_string($price) || ! str_starts_with($price, 'price_')) {
             throw new RuntimeException('Commercial test price is unavailable for this selection.');
         }
         if ($quote && ($quote->price_id !== $price || (int) $quote->expires_at <= now()->timestamp)) {
@@ -283,6 +284,9 @@ final class CommercialStripeBilling
     /** Resolve an immutable sandbox price and calculate the whole-quantity volume total. */
     public function quote(string $currency, string $interval, int $quantity): array
     {
+        if ($quantity < 1 || $quantity > ReferralsProLaunchCatalog::MAXIMUM_SELF_SERVE_SITES) {
+            throw new RuntimeException('The site quantity is outside the self-service range.');
+        }
         foreach ($this->testPriceTiers($currency, $interval) as $tier) {
             if ($quantity >= $tier['minimum_sites'] && $quantity <= $tier['maximum_sites']) {
                 return ['price_id' => $tier['price_version'], 'amount' => $tier['unit_amount'] * $quantity];
@@ -308,15 +312,16 @@ final class CommercialStripeBilling
         }
         $minimum = 1;
         $tiers = [];
+        $siteLimit = ReferralsProLaunchCatalog::MAXIMUM_SELF_SERVE_SITES;
         foreach ($price->json('tiers', []) as $tier) {
-            $maximum = min(100, $tier['up_to'] ?? 100);
+            $maximum = min($siteLimit, $tier['up_to'] ?? $siteLimit);
             if ($maximum < $minimum || ! is_int($tier['unit_amount'] ?? null) || $tier['unit_amount'] <= 0
-                || $tier['unit_amount'] > intdiv(PHP_INT_MAX, 100) || ! empty($tier['flat_amount'])) {
+                || $tier['unit_amount'] > intdiv(PHP_INT_MAX, $siteLimit) || ! empty($tier['flat_amount'])) {
                 throw new RuntimeException('Commercial test price contains an invalid tier.');
             }
             $tiers[] = ['currency' => strtoupper($currency), 'interval' => $interval, 'minimum_sites' => $minimum,
                 'maximum_sites' => $maximum, 'unit_amount' => $tier['unit_amount'], 'price_version' => $priceId];
-            if ($maximum === 100) {
+            if ($maximum === $siteLimit) {
                 return $tiers;
             }
             $minimum = $maximum + 1;
@@ -937,6 +942,9 @@ final class CommercialStripeBilling
      */
     public function previewBillingChange(object $agreement, int $quantity, string $interval, int $prorationAt): array
     {
+        if ($quantity < 1 || $quantity > ReferralsProLaunchCatalog::MAXIMUM_SELF_SERVE_SITES) {
+            throw new RuntimeException('The site quantity is outside the self-service range.');
+        }
         $stripe = $this->stripe()->withHeader('Stripe-Version', '2025-06-30.basil');
         if ($agreement->product_id !== 'foomake-referrals-pro'
             || ! is_string($agreement->stripe_subscription_id) || ! is_string($agreement->last_paid_invoice_id)

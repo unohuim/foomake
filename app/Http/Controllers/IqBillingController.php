@@ -7,6 +7,7 @@ namespace App\Http\Controllers;
 use App\Models\Tenant;
 use App\Support\Billing\CommercialStripeBilling;
 use App\Support\Billing\IqHumanSession;
+use App\Support\Billing\ReferralsProLaunchCatalog;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -108,7 +109,8 @@ final class IqBillingController extends Controller
         abort_unless($human && $site && $this->tenant($request, $now), 403);
         $data = $request->validate([
             'kind' => ['required', Rule::in(['upgrade', 'downgrade', 'interval_change', 'refund_early', 'consolidation'])],
-            'production_sites' => ['required_if:kind,upgrade,downgrade', 'prohibited_unless:kind,upgrade,downgrade', 'integer', 'min:1', 'max:100'],
+            'production_sites' => ['required_if:kind,upgrade,downgrade', 'prohibited_unless:kind,upgrade,downgrade',
+                'integer', 'min:1', 'max:' . ReferralsProLaunchCatalog::MAXIMUM_SELF_SERVE_SITES],
             'interval' => ['required_if:kind,interval_change', 'prohibited_unless:kind,interval_change', Rule::in(['month', 'year'])],
             'consolidation' => ['required_if:kind,consolidation', 'prohibited_unless:kind,consolidation', 'array:date_kind,subscription_id,preferred_billing_at'],
             'consolidation.date_kind' => ['required_with:consolidation', Rule::in(['existing_renewal', 'preferred_date'])],
