@@ -153,7 +153,7 @@ watch(
         <div class="flex h-full min-w-0 bg-white">
             <button
                 type="button"
-                class="cursor-pointer flex w-14 shrink-0 items-center justify-center bg-[#11284c] text-sm font-semibold uppercase text-white"
+                class="cursor-pointer flex w-9 shrink-0 items-center justify-center bg-[#11284c] text-sm font-semibold uppercase text-white sm:w-14"
                 @click.stop="emit('switch-mode', 'register')"
             >
                 <span class="-rotate-90 whitespace-nowrap">Register</span>
@@ -161,9 +161,9 @@ watch(
 
             <div
                 class="min-w-0 overflow-hidden bg-white transition-[width,opacity] duration-500 ease-in-out"
-                :class="isRegister ? 'w-[calc(100%-7rem)] opacity-100' : 'w-0 opacity-0'"
+                :class="isRegister ? 'w-[calc(100%_-_4.5rem)] opacity-100 sm:w-[calc(100%_-_7rem)]' : 'w-0 opacity-0'"
             >
-                <div class="flex h-full w-[calc(100vw-7rem)] max-w-[21rem] flex-col justify-center overflow-y-auto px-6 py-10 sm:px-8">
+                <div class="flex h-full w-full max-w-[21rem] flex-col justify-center overflow-y-auto px-4 py-10 sm:px-8">
                     <div class="mx-auto flex w-full max-w-sm flex-col items-center">
                         <img
                             v-if="logo.src"
@@ -270,7 +270,7 @@ watch(
 
             <button
                 type="button"
-                class="cursor-pointer flex w-14 shrink-0 items-center justify-center border-l border-white bg-[#11284c] text-sm font-semibold uppercase text-white"
+                class="cursor-pointer flex w-9 shrink-0 items-center justify-center border-l border-white bg-[#11284c] text-sm font-semibold uppercase text-white sm:w-14"
                 @click.stop="emit('switch-mode', 'login')"
             >
                 <span class="-rotate-90 whitespace-nowrap">Login</span>
@@ -278,9 +278,9 @@ watch(
 
             <div
                 class="min-w-0 overflow-hidden bg-white transition-[width,opacity] duration-500 ease-in-out"
-                :class="isLogin ? 'w-[calc(100%-7rem)] opacity-100' : 'w-0 opacity-0'"
+                :class="isLogin ? 'w-[calc(100%_-_4.5rem)] opacity-100 sm:w-[calc(100%_-_7rem)]' : 'w-0 opacity-0'"
             >
-                <div class="flex h-full w-[calc(100vw-7rem)] max-w-[21rem] flex-col justify-center overflow-y-auto px-6 py-10 sm:px-8">
+                <div class="flex h-full w-full max-w-[21rem] flex-col justify-center overflow-y-auto px-4 py-10 sm:px-8">
                     <div class="mx-auto flex w-full max-w-sm flex-col items-center">
                         <img
                             v-if="logo.src"
@@ -325,7 +325,7 @@ watch(
                                 <div class="flex items-center justify-between gap-2">
                                     <label for="drawer-email" class="text-sm font-medium text-stone-700">Email address</label>
                                     <button type="button" :disabled="magicSending"
-                                        class="shrink-0 rounded border border-slate-300 px-2 py-1 text-xs font-semibold text-blue-950 hover:bg-slate-50 disabled:opacity-60"
+                                        class="shrink-0 rounded border border-slate-300 px-2 py-1 text-[11px] font-semibold text-blue-950 hover:bg-slate-50 sm:text-xs disabled:opacity-60"
                                         @click="requestMagicLink()">Send magic link</button>
                                 </div>
                                 <input
