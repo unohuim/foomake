@@ -14,12 +14,6 @@
             <p>Sign in with the email above using a magic link or your existing password.</p>
         @endif
         <p><a href="{{ $actionUrl }}" style="display:inline-block;padding:12px 18px;background:#443194;color:#fff;text-decoration:none;border-radius:6px;font-weight:bold">Sign in to Foomake</a></p>
-        <p>Use your existing Foomake password to sign in with the email address above.</p>
-        @endif
-        <p><a href="{{ $actionUrl }}" style="display:inline-block;padding:12px 18px;background:#443194;color:#fff;text-decoration:none;border-radius:6px;font-weight:bold">{{ $welcome ? 'Activate my Foomake account' : 'Sign in to Foomake' }}</a></p>
-        @if ($welcome)
-            <p>The activation link expires in 24 hours and can be used once. After activation, sign in at <a href="{{ url('/login') }}">Foomake.com</a> with your email and new password.</p>
-        @endif
         <p>Use your Foomake workspace to manage websites, subscriptions and licenses. For help, open Foomake → Support inside IQ in WordPress or visit <a href="{{ $supportUrl }}">Foomake Support</a>.</p>
     </div>
 </div>

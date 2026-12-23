@@ -96,3 +96,14 @@ it('preserves password sign-in for a verified MRP user with a legacy pending fla
         ->assertRedirect('/dashboard');
     $this->assertAuthenticatedAs($user);
 });
+
+it('renders both welcome email formats without retired activation instructions', function (): void {
+    $welcome = (new \App\Notifications\IqWebsiteAccountEmail(
+        'merchant@example.test', 'https://shop.example.test/', true, 'array'
+    ))->toMail(new stdClass());
+
+    foreach ($welcome->view as $template) {
+        $rendered = view($template, $welcome->viewData)->render();
+        expect($rendered)->toContain('Send magic link')->not->toContain('Activate my Foomake account');
+    }
+});
