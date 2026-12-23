@@ -15,5 +15,5 @@ The WordPress follow-up needs to replace the direct destination with this handsh
 ## Validation and operations
 
 - Website login links expire 15 minutes from request and are single-use. The public request acknowledges registered and unknown addresses identically. A GET renders a generic landing with no token in the server URL. JavaScript redeems the URL fragment via same-origin POST, so link previews that only fetch the URL do not consume the grant.
-- The existing `iq:deliver-website-account-emails` worker also sends sign-in mail and expires old grant records. The deployment needs the `website_sign_in_grants` migration. Existing accounts and historical email records remain in place.
+- The existing `iq:deliver-website-account-emails` worker also sends sign-in mail and expires old grant records. The deployment needs the `website_sign_in_grants` migration and the shared database cache store, including its lock table. The browser challenge and mail abuse controls must survive different workers. Existing accounts and historical email records remain in place.
 - Verify direct password and magic link login, newly verified IQ welcome, email-based password recovery, MRP access, and the IQ popup handshake with genuine Laravel-issued human credentials. Test the wrong origin, another browser, an installation token and expired or reused grants.

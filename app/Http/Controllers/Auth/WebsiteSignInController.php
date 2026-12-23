@@ -7,12 +7,12 @@ namespace App\Http\Controllers\Auth;
 use App\Actions\Auth\WebsiteSignInGrants;
 use App\Http\Controllers\Controller;
 use App\Support\Billing\TenantBillingEntitlement;
+use Illuminate\Cache\RateLimiter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 
 final class WebsiteSignInController extends Controller
@@ -23,8 +23,15 @@ final class WebsiteSignInController extends Controller
         $input = $request->validate(['email' => ['required', 'string', 'email', 'max:254']]);
         $email = Str::lower($input['email']);
         $fingerprint = hash_hmac('sha256', $email, (string) config('app.key'));
-        if (Cache::add('magic-email:' . $fingerprint, true, 60)) {
-            RateLimiter::attempt('magic-hour:' . $fingerprint, 5, fn () => $grants->queueMagic($email), 3600);
+        $cache = Cache::store('database');
+        $limits = new RateLimiter($cache);
+        $ip = 'website-magic-ip:' . hash('sha256', (string) $request->ip());
+        if ($limits->tooManyAttempts($ip, 10)) {
+            return response()->json(['code' => 'rate_limited'], 429)->header('Retry-After', (string) $limits->availableIn($ip));
+        }
+        $limits->hit($ip, 60);
+        if ($cache->add('magic-email:' . $fingerprint, true, 60)) {
+            $limits->attempt('magic-hour:' . $fingerprint, 5, fn () => $grants->queueMagic($email), 3600);
         }
 
         return response()->json(['requested' => true, 'retry_after' => 60], 202)->header('Cache-Control', 'no-store');

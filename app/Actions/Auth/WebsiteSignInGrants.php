@@ -33,7 +33,7 @@ final class WebsiteSignInGrants
     public function issueBrowserChallenge(string $origin): string
     {
         $challenge = bin2hex(random_bytes(32));
-        Cache::put('iq-sign-in:' . hash('sha256', $challenge), $origin, now()->addMinutes(5));
+        Cache::store('database')->put('iq-sign-in:' . hash('sha256', $challenge), $origin, now()->addMinutes(5));
 
         return $challenge;
     }
@@ -42,7 +42,7 @@ final class WebsiteSignInGrants
     public function issueIq(object $human, string $challenge, string $origin): ?string
     {
         $browser = hash('sha256', $challenge);
-        if (self::origin($human->site_url) !== $origin || Cache::get('iq-sign-in:' . $browser) !== $origin) {
+        if (self::origin($human->site_url) !== $origin || Cache::store('database')->get('iq-sign-in:' . $browser) !== $origin) {
             return null;
         }
 
@@ -114,7 +114,7 @@ final class WebsiteSignInGrants
         $ids = DB::table(self::TABLE)->where('purpose', 'magic')->whereNotNull('delivery')
             ->where('available_at', '<=', now())->orderBy('available_at')->limit(50)->pluck('digest');
         foreach ($ids as $id) {
-            $lock = Cache::lock('website-magic-mail:' . $id, 120);
+            $lock = Cache::store('database')->lock('website-magic-mail:' . $id, 120);
             if (! $lock->get()) {
                 continue;
             }
