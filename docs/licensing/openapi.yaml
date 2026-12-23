@@ -1,7 +1,7 @@
 openapi: "3.1.0"
 info:
   title: "FooMake Commercial Platform"
-  version: "1.0.14"
+  version: "1.0.15"
   description: "Authoritative shared commercial transport specification. Runtime availability depends on implementation and release acceptance. IQ endpoints are first-party interfaces."
 servers:
   -
@@ -2367,22 +2367,33 @@ paths:
             "application/json":
               schema: {"$ref":"#/components/schemas/Handover"}
         default: {"$ref":"#/components/responses/Problem"}
-  "/iq/account-activation/emails":
+  "/iq/website-sign-in/grants":
     post:
-      operationId: "requestIqWebsiteActivationEmail"
-      summary: "Queue a website account activation email for the verified IQ person on their connected installation"
+      operationId: "issueIqWebsiteSignInGrant"
+      summary: "Authorize the browser handoff for a verified IQ person"
       security:
         - iqHumanBearer: []
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              type: "object"
+              required: ["challenge", "origin"]
+              properties:
+                challenge: {type: "string", pattern: "^[a-f0-9]{64}$"}
+                origin: {type: "string", maxLength: 300}
       responses:
-        "202":
-          description: "Request accepted or already queued. Delivery is asynchronous."
+        "201":
+          description: "Grant usable once, by the original publisher browser, within 60 seconds"
           content:
             "application/json":
               schema:
                 type: "object"
-                required: ["requested"]
+                required: ["grant", "expires_in"]
                 properties:
-                  requested: {type: "boolean", const: true}
+                  grant: {type: "string", pattern: "^[a-f0-9]{64}$"}
+                  expires_in: {type: "integer", const: 60}
         "403": {"$ref":"#/components/responses/Problem"}
         "409": {"$ref":"#/components/responses/Problem"}
         "422": {"$ref":"#/components/responses/Problem"}
@@ -2395,7 +2406,7 @@ paths:
         - iqHumanBearer: []
       responses:
         "200":
-          description: "Current account, including the website activation status"
+          description: "Current verified account. The legacy website activation field remains for older IQ clients."
           content:
             "application/json":
               schema:

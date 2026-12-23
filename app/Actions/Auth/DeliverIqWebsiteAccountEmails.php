@@ -6,10 +6,10 @@ namespace App\Actions\Auth;
 
 use App\Models\User;
 use App\Notifications\IqWebsiteAccountEmail;
+use App\Support\Billing\IqDeclaredSite;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
-use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 use Throwable;
 
@@ -18,33 +18,29 @@ final class DeliverIqWebsiteAccountEmails
 {
     public const TABLE = 'iq_website_account_emails';
 
-    /** Store one initial event for a new account or an established account's newly connected website. */
-    public function record(User $user, string $installation, string $url): void
+    /** Queue one welcome at the first successful IQ email exchange. */
+    public function welcome(User $user, string $url): void
     {
-        $pending = $user->website_activation_pending;
-        $now = now();
-        DB::table(self::TABLE)->insertOrIgnore([
-            'id' => (string) Str::uuid(),
-            'deduplication_key' => $pending ? 'activation:' . $user->id : 'connection:' . $user->id . ':' . $installation,
-            'user_id' => $user->id,
-            'kind' => $pending ? 'activation' : 'connection',
-            'site_url' => $url,
-            'requested_at' => $now,
-            'available_at' => $now,
-        ]);
+        $this->recordMessage($user, 'welcome:' . $user->id, 'welcome', IqDeclaredSite::canonical($url) ?? $url);
     }
 
-    /** Keep one queued activation notice and replace only a previously sent link outside its cooldown. */
-    public function requestReplacement(int $userId): bool
+    /** Confirm an additional connection without duplicating the initial welcome. */
+    public function record(User $user, string $installation, string $url): void
     {
-        $notice = DB::table(self::TABLE)->where('deduplication_key', 'activation:' . $userId);
-        $queued = (clone $notice)->whereNotNull('sent_at')
-            ->where('requested_at', '<=', now()->subMinute())->update([
-                'revision' => DB::raw('revision + 1'), 'requested_at' => now(),
-                'available_at' => now(), 'sent_at' => null, 'attempts' => 0,
-            ]);
+        if (DB::table(self::TABLE)->where('deduplication_key', 'welcome:' . $user->id)->where('site_url', $url)->exists()) {
+            return;
+        }
 
-        return $queued > 0 || $notice->whereNull('sent_at')->whereNotNull('available_at')->exists();
+        $this->recordMessage($user, 'connection:' . $user->id . ':' . $installation, 'connection', $url);
+    }
+
+    private function recordMessage(User $user, string $key, string $kind, string $url): void
+    {
+        $now = now();
+        DB::table(self::TABLE)->insertOrIgnore([
+            'id' => (string) Str::uuid(), 'deduplication_key' => $key, 'user_id' => $user->id,
+            'kind' => $kind, 'site_url' => $url, 'requested_at' => $now, 'available_at' => $now,
+        ]);
     }
 
     /** Send ready messages with a retry delay after a provider failure. */
@@ -83,22 +79,16 @@ final class DeliverIqWebsiteAccountEmails
         }
         $update = DB::table(self::TABLE)->where('id', $id)->where('revision', $record->revision);
         $user = User::query()->find($record->user_id);
-        $activation = $record->kind === 'activation';
-        if (! $user || ! $user->hasVerifiedEmail() || $activation !== $user->website_activation_pending) {
+        $welcome = in_array($record->kind, ['welcome', 'activation'], true);
+        if (! $user || ! $user->hasVerifiedEmail()) {
             $update->update(['available_at' => null]);
 
             return;
         }
 
-        $actionUrl = $activation
-            ? URL::temporarySignedRoute('website-activation.show', now()->addDay(), [
-                'notice' => $id, 'revision' => $record->revision,
-            ])
-            : url('/login');
-
         try {
             Notification::route('mail', $user->email)->notify(new IqWebsiteAccountEmail(
-                $user->email, $record->site_url, $actionUrl, $activation, $mailer
+                $user->email, $record->site_url, $welcome, $mailer
             ));
         } catch (Throwable $exception) {
             $update->update([

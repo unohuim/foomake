@@ -38,7 +38,6 @@ beforeEach(function (): void {
 
 it('requires signed installation-key possession and exchanges proof only once', function (): void {
     $challenge = $this->withToken($this->token)->postJson($this->base, $this->claim)->assertCreated()->json();
-    $this->user->update(['website_activation_pending' => true]);
     $requestNonce = bin2hex(random_bytes(16));
     $poll = ['request_nonce' => $requestNonce, 'signature' => ($this->signIq)($challenge, 'poll', $requestNonce)];
     $this->withToken(bin2hex(random_bytes(32)))->postJson("$this->base/{$challenge['id']}/proof", $poll)->assertForbidden();
@@ -61,7 +60,7 @@ it('requires signed installation-key possession and exchanges proof only once', 
         ->assertJsonPath('access_token', $issued['access_token']);
     $this->assertDatabaseCount('iq_website_account_emails', 1);
     $this->assertDatabaseHas('iq_website_account_emails', [
-        'user_id' => $this->user->id, 'kind' => 'activation', 'site_url' => $this->site,
+        'user_id' => $this->user->id, 'kind' => 'connection', 'site_url' => $this->site,
     ]);
     $replay = bin2hex(random_bytes(16));
     $this->postJson("$this->base/{$challenge['id']}/exchange", [

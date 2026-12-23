@@ -37,7 +37,7 @@ class User extends Authenticatable implements MustVerifyEmail
     /** Describe whether this IQ identity can sign in to the website. */
     public function websiteActivationStatus(): string
     {
-        return $this->website_activation_pending ? 'pending' : 'activated';
+        return $this->hasVerifiedEmail() ? 'activated' : 'pending';
     }
 
     /**

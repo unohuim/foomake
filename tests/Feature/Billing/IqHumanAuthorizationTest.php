@@ -47,12 +47,13 @@ it('enrolls a verified identity once and does not start an MRP trial', function 
     ])->assertConflict();
     $exchange = $this->postJson("$this->base/$challenge/exchange", $input + ['installation_uuid' => $this->installation], [
         'Idempotency-Key' => 'exchange-enroll-test',
-    ])->assertCreated()->assertJsonPath('account.email_verified', true)->assertJsonPath('account.website_activation_status', 'pending')
+    ])->assertCreated()->assertJsonPath('account.email_verified', true)->assertJsonPath('account.website_activation_status', 'activated')
         ->assertJsonMissingPath('commercial_authorization');
     $this->getJson('/api/commercial/v1/iq/human-session')->assertForbidden();
     $this->withToken($exchange->json('access_token'))->getJson('/api/commercial/v1/iq/human-session')->assertOk()
-        ->assertJsonPath('account.website_activation_status', 'pending')->assertJsonMissingPath('access_token');
-    $this->assertDatabaseCount('iq_website_account_emails', 0);
+        ->assertJsonPath('account.website_activation_status', 'activated')->assertJsonMissingPath('access_token');
+    $this->assertDatabaseCount('iq_website_account_emails', 1);
+    $this->assertDatabaseHas('iq_website_account_emails', ['kind' => 'welcome']);
     $this->postJson("$this->base/$challenge/exchange", $input + ['installation_uuid' => $this->installation], [
         'Idempotency-Key' => 'copy-proof-replay-test',
     ])->assertConflict();

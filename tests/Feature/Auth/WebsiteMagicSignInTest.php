@@ -1,0 +1,98 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Actions\Auth\WebsiteSignInGrants;
+use App\Models\User;
+use App\Notifications\WebsiteMagicLink;
+use Illuminate\Support\Facades\Notification;
+
+it('delivers a single-use website link without a password and rejects replay', function (): void {
+    $user = User::factory()->create(['website_activation_pending' => true]);
+    Notification::fake();
+    $this->postJson('/sign-in/magic/request', ['email' => $user->email])->assertAccepted();
+    $this->postJson('/sign-in/magic/request', ['email' => 'nobody@example.test'])->assertAccepted();
+    $this->artisan('iq:deliver-website-account-emails')->assertSuccessful();
+    $link = '';
+    Notification::assertSentOnDemand(WebsiteMagicLink::class, function (WebsiteMagicLink $notice) use (&$link): bool {
+        $link = $notice->url;
+
+        return true;
+    });
+    Notification::assertCount(1);
+    $token = parse_url($link, PHP_URL_FRAGMENT);
+    $this->get('/sign-in/magic')->assertOk();
+    $this->assertGuest();
+    $this->postJson('/sign-in/magic', ['grant' => $token])->assertOk()->assertJsonPath('redirect', '/dashboard');
+    $this->assertAuthenticatedAs($user);
+    auth()->logout();
+    $this->postJson('/sign-in/magic', ['grant' => $token])->assertGone();
+    expect($user->fresh()->tenant_id)->toBe($user->tenant_id);
+});
+
+it('rejects expired grants', function (): void {
+    $user = User::factory()->create();
+    Notification::fake();
+    $this->postJson('/sign-in/magic/request', ['email' => $user->email])->assertAccepted();
+    app(WebsiteSignInGrants::class)->deliver();
+    $grant = '';
+    Notification::assertSentOnDemand(WebsiteMagicLink::class, function (WebsiteMagicLink $notice) use (&$grant): bool {
+        $grant = parse_url($notice->url, PHP_URL_FRAGMENT);
+
+        return true;
+    });
+    $this->travel(16)->minutes();
+    $this->postJson('/sign-in/magic', ['grant' => $grant])->assertGone();
+    $this->assertGuest();
+});
+
+it('binds an IQ grant to a live human, installation, origin and original publisher browser', function (): void {
+    $user = User::factory()->create();
+    $iqBearer = bin2hex(random_bytes(32));
+    $installationBearer = bin2hex(random_bytes(32));
+    $origin = 'https://commerce.example.test';
+    $installation = (string) \Illuminate\Support\Str::uuid();
+    \Illuminate\Support\Facades\DB::table('iq_human_sessions')->insert([
+        'challenge_id' => (string) \Illuminate\Support\Str::uuid(), 'token_digest' => hash('sha256', $iqBearer),
+        'user_id' => $user->id, 'tenant_id' => $user->tenant_id, 'site_url' => $origin . '/',
+        'installation_uuid' => $installation, 'expires_at' => now()->addMinutes(10)->timestamp,
+    ]);
+    \Illuminate\Support\Facades\DB::table('iq_installations')->insert([
+        'id' => (string) \Illuminate\Support\Str::uuid(), 'tenant_id' => $user->tenant_id,
+        'installation_uuid' => $installation, 'site_url' => $origin . '/',
+        'site_digest' => hash('sha256', $origin . '/'), 'environment' => 'production',
+        'public_key' => str_repeat('a', 64), 'access_digest' => hash('sha256', $installationBearer),
+        'refresh_digest' => str_repeat('c', 64), 'access_expires_at' => now()->addMinutes(15)->timestamp,
+        'refresh_expires_at' => now()->addDays(90)->timestamp,
+    ]);
+    $open = '/sign-in/iq?origin=' . urlencode($origin);
+    $issue = '/api/commercial/v1/iq/website-sign-in/grants';
+    $this->get($open)->assertOk()->assertHeader('X-Frame-Options', 'DENY');
+    $binding = session('iq_browser_sign_in');
+    $proposal = ['challenge' => $binding['value'], 'origin' => $origin];
+    $this->postJson($issue, $proposal)->assertForbidden();
+    $this->withToken($installationBearer)->postJson($issue, $proposal)->assertForbidden();
+    $this->withToken($iqBearer)->postJson($issue, [...$proposal, 'origin' => 'https://elsewhere.example.test'])->assertConflict();
+    $grant = $this->postJson($issue, $proposal)->assertCreated()->assertJsonPath('expires_in', 60)->json('grant');
+    $this->postJson($issue, $proposal)->assertConflict();
+    $this->withSession(['iq_browser_sign_in' => [...$binding, 'value' => str_repeat('d', 64)]])
+        ->postJson('/sign-in/iq', ['grant' => $grant])->assertGone();
+    $this->assertGuest();
+    $this->withSession(['iq_browser_sign_in' => $binding])->postJson('/sign-in/iq', ['grant' => $grant])->assertOk();
+    $this->assertAuthenticatedAs($user);
+    auth()->logout();
+    $this->withSession(['iq_browser_sign_in' => $binding])->postJson('/sign-in/iq', ['grant' => $grant])->assertGone();
+
+    $this->get($open)->assertOk();
+    $grant = $this->postJson($issue, ['challenge' => session('iq_browser_sign_in.value'), 'origin' => $origin])
+        ->assertCreated()->json('grant');
+    $this->travel(61)->seconds();
+    $this->postJson('/sign-in/iq', ['grant' => $grant])->assertGone();
+});
+
+it('preserves password sign-in for a verified MRP user with a legacy pending flag', function (): void {
+    $user = User::factory()->create(['website_activation_pending' => true]);
+    $this->post('/login', ['email' => $user->email, 'password' => 'password', 'remember' => true])
+        ->assertRedirect('/dashboard');
+    $this->assertAuthenticatedAs($user);
+});

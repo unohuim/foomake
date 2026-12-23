@@ -13,8 +13,7 @@ final class IqWebsiteAccountEmail extends Notification
     public function __construct(
         public readonly string $email,
         public readonly string $website,
-        public readonly string $actionUrl,
-        public readonly bool $activation,
+        public readonly bool $welcome,
         private readonly string $mailer
     ) {
     }
@@ -30,10 +29,10 @@ final class IqWebsiteAccountEmail extends Notification
     {
         return (new MailMessage())
             ->mailer($this->mailer)
-            ->subject($this->activation ? 'Activate your Foomake account' : 'Your website is connected to Foomake')
+            ->subject($this->welcome ? 'Welcome to Foomake' : 'Your website is connected to Foomake')
             ->view(['emails.iq-website-account', 'emails.iq-website-account-text'], [
                 'email' => $this->email, 'website' => $this->website,
-                'actionUrl' => $this->actionUrl, 'activation' => $this->activation,
+                'actionUrl' => url('/login'), 'welcome' => $this->welcome,
                 'supportUrl' => route('iq.index', ['section' => 'support']),
             ]);
     }

@@ -1,6 +1,7 @@
 <?php
 
 use App\Actions\Auth\DeliverIqWebsiteAccountEmails;
+use App\Actions\Auth\WebsiteSignInGrants;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Notifications\IqDowngradeReminder;
@@ -44,9 +45,10 @@ Artisan::command('iq:prune-human-authorization', function (): void {
 
 Schedule::command('iq:prune-human-authorization')->hourly()->withoutOverlapping();
 
-Artisan::command('iq:deliver-website-account-emails', function (DeliverIqWebsiteAccountEmails $delivery): void {
+Artisan::command('iq:deliver-website-account-emails', function (DeliverIqWebsiteAccountEmails $delivery, WebsiteSignInGrants $signIn): void {
+    $signIn->deliver();
     $delivery->deliver();
-})->purpose('Send pending Foomake account activation and website connection emails.');
+})->purpose('Send Foomake sign-in links, welcome emails and website confirmations.');
 
 Schedule::command('iq:deliver-website-account-emails')->everyMinute()->withoutOverlapping();
 

@@ -5,13 +5,20 @@ use App\Http\Controllers\Auth\ConfirmablePasswordController;
 use App\Http\Controllers\Auth\EmailVerificationNotificationController;
 use App\Http\Controllers\Auth\EmailVerificationPromptController;
 use App\Http\Controllers\Auth\InvitedRegisteredUserController;
-use App\Http\Controllers\Auth\IqWebsiteActivationController;
 use App\Http\Controllers\Auth\NewPasswordController;
 use App\Http\Controllers\Auth\PasswordController;
 use App\Http\Controllers\Auth\PasswordResetLinkController;
 use App\Http\Controllers\Auth\RegisteredUserController;
 use App\Http\Controllers\Auth\VerifyEmailController;
+use App\Http\Controllers\Auth\WebsiteSignInController;
 use Illuminate\Support\Facades\Route;
+
+Route::get('sign-in/magic', [WebsiteSignInController::class, 'magic'])
+    ->middleware('throttle:30,1,website-magic-open')->name('website.magic.open');
+Route::post('sign-in/magic', [WebsiteSignInController::class, 'consumeMagic'])
+    ->middleware('throttle:20,1,website-magic-consume');
+Route::get('sign-in/iq', [WebsiteSignInController::class, 'iq'])->middleware('throttle:30,1,website-iq-open');
+Route::post('sign-in/iq', [WebsiteSignInController::class, 'consumeIq'])->middleware('throttle:20,1,website-iq-consume');
 
 Route::middleware('guest')->group(function () {
     Route::post('register', [RegisteredUserController::class, 'store'])
@@ -22,14 +29,11 @@ Route::middleware('guest')->group(function () {
     Route::post('login', [AuthenticatedSessionController::class, 'store'])
         ->name('login');
 
-    Route::get('account/activation', [IqWebsiteActivationController::class, 'resendForm'])
-        ->name('website-activation.resend-form');
-    Route::post('account/activation/resend', [IqWebsiteActivationController::class, 'resend'])
-        ->middleware('throttle:6,1')->name('website-activation.resend');
-    Route::get('account/activation/{notice}/{revision}', [IqWebsiteActivationController::class, 'show'])
-        ->whereUuid('notice')->whereNumber('revision')->middleware('throttle:20,1')->name('website-activation.show');
-    Route::post('account/activation/{notice}/{revision}', [IqWebsiteActivationController::class, 'activate'])
-        ->whereUuid('notice')->whereNumber('revision')->middleware('throttle:10,1');
+    Route::get('account/activation/{legacy?}', static fn () => redirect('/login'))
+        ->where('legacy', '.*');
+
+    Route::post('sign-in/magic/request', [WebsiteSignInController::class, 'requestMagic'])
+        ->middleware('throttle:10,1,website-magic-request')->name('website.magic.request');
 
     Route::post('forgot-password', [PasswordResetLinkController::class, 'store'])
         ->name('password.email');

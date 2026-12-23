@@ -24,7 +24,7 @@ class PasswordResetLinkController extends Controller
         // to send the link, we will examine the response then see the message we
         // need to show to the user. Finally, we'll send out a proper response.
         $status = Password::sendResetLink(
-            $request->only('email') + ['website_activation_pending' => false]
+            $request->only('email')
         );
 
         return $status == Password::RESET_LINK_SENT

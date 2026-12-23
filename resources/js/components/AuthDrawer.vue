@@ -1,5 +1,6 @@
 <script setup>
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onUnmounted, ref, watch } from "vue";
+import axios from "axios";
 
 import BaseDrawer from "./BaseDrawer.vue";
 
@@ -50,6 +51,49 @@ const loginEmail = ref(null);
 const registerName = ref(null);
 const resetEmail = ref(null);
 const resetOpen = ref(false);
+const magicEmail = ref("");
+const magicError = ref("");
+const magicSending = ref(false);
+const magicCooldown = ref(false);
+const magicHeading = ref(null);
+let magicTimer;
+
+onUnmounted(() => window.clearTimeout(magicTimer));
+
+const requestMagicLink = async (resend = false) => {
+    if (magicSending.value || (resend && magicCooldown.value)) return;
+    if (!resend && !loginEmail.value?.reportValidity()) return;
+    const email = resend ? magicEmail.value : props.login.email.trim();
+    magicSending.value = true;
+    magicError.value = "";
+    try {
+        const { data } = await axios.post("/sign-in/magic/request", { email }, {
+            headers: { Accept: "application/json" },
+        });
+        magicEmail.value = email;
+        magicCooldown.value = true;
+        window.clearTimeout(magicTimer);
+        magicTimer = window.setTimeout(() => { magicCooldown.value = false; }, data.retry_after * 1000);
+        await nextTick();
+        magicHeading.value?.focus();
+    } catch (error) {
+        magicError.value = error.response?.status === 429
+            ? "Too many requests. Please wait a minute and try again."
+            : error.response?.status === 422
+                ? "Enter a valid email address."
+                : "Could not request a sign-in link. Please try again.";
+    } finally {
+        magicSending.value = false;
+    }
+};
+
+const backToSignIn = async () => {
+    magicEmail.value = "";
+    magicError.value = "";
+    await nextTick();
+    loginEmail.value?.focus();
+};
+
 
 const isRegister = computed(() => props.mode === "register");
 const isLogin = computed(() => props.mode === "login");
@@ -93,6 +137,8 @@ watch(
     () => props.mode,
     () => {
         resetOpen.value = false;
+        magicEmail.value = '';
+        magicError.value = '';
     },
 );
 </script>
@@ -249,22 +295,39 @@ watch(
                             FM
                         </div>
 
-                        <h2 class="mt-8 text-center text-2xl font-semibold text-stone-950">
+                        <h2 v-if="!magicEmail" id="login-drawer-title" class="mt-8 text-center text-2xl font-semibold text-stone-950">
                             hello again
                         </h2>
-                        <p class="mt-2 text-center text-sm text-stone-500">
-                            Sign in to today's production board.
-                        </p>
+                        <p v-if="!magicEmail" class="mt-2 text-center text-sm text-stone-500">Sign in to your Foomake account.</p>
                     </div>
 
-                    <div class="relative mx-auto mt-8 h-[18.75rem] w-full max-w-sm overflow-hidden">
+                    <section v-if="magicEmail" class="mx-auto mt-8 w-full max-w-sm">
+                        <h2 id="login-drawer-title" ref="magicHeading" tabindex="-1" class="text-2xl font-semibold text-stone-950">Check your inbox</h2>
+                        <p class="mt-3 break-words text-sm text-stone-700">
+                            We’ll email a secure sign-in link to <strong>{{ magicEmail }}</strong> if it’s registered with Foomake.
+                        </p>
+                        <p class="mt-3 text-sm text-stone-700">Open the link to sign in. It can be used once.</p>
+                        <p v-if="magicError" role="alert" class="mt-3 text-sm text-red-700">{{ magicError }}</p>
+                        <button type="button" :disabled="magicCooldown || magicSending"
+                            class="mt-5 block text-sm font-semibold text-blue-950 underline disabled:no-underline disabled:opacity-60"
+                            @click="requestMagicLink(true)">Resend magic link</button>
+                        <p v-if="magicCooldown" class="mt-1 text-xs text-stone-600">You can resend in one minute.</p>
+                        <button type="button" class="mt-5 text-sm font-semibold text-blue-950 underline"
+                            @click="backToSignIn">Back to sign in</button>
+                    </section>
+                    <div v-else class="relative mx-auto mt-8 h-[18.75rem] w-full max-w-sm overflow-hidden">
                         <form
                             class="absolute inset-x-0 top-0 w-full transition-[opacity,transform] duration-500 ease-in-out"
                             :class="resetOpen ? '-translate-y-8 opacity-0 pointer-events-none' : 'translate-y-0 opacity-100'"
                             @submit.prevent="emit('submit-login')"
                         >
                             <div>
-                                <label for="drawer-email" class="block text-sm font-medium text-stone-700">Email</label>
+                                <div class="flex items-center justify-between gap-2">
+                                    <label for="drawer-email" class="text-sm font-medium text-stone-700">Email address</label>
+                                    <button type="button" :disabled="magicSending"
+                                        class="shrink-0 rounded border border-slate-300 px-2 py-1 text-xs font-semibold text-blue-950 hover:bg-slate-50 disabled:opacity-60"
+                                        @click="requestMagicLink()">Send magic link</button>
+                                </div>
                                 <input
                                     id="drawer-email"
                                     ref="loginEmail"
@@ -276,6 +339,7 @@ watch(
                                     class="mt-2 block w-full rounded-md border-slate-300 bg-white px-3 py-2 text-slate-950 shadow-sm focus:border-blue-950 focus:ring-blue-950 sm:text-sm"
                                     @input="emit('update-login-field', 'email', $event.target.value)"
                                 >
+                                <p v-if="magicError" role="alert" class="mt-2 text-sm text-red-700">{{ magicError }}</p>
                                 <p v-if="login.errors.email" class="mt-2 text-sm text-red-600">
                                     {{ login.errors.email }}
                                 </p>
@@ -320,15 +384,12 @@ watch(
                                 </button>
                             </div>
 
-                            <a href="/account/activation" class="mt-4 inline-block text-sm font-medium text-blue-950 underline">
-                                Activate an IQ account
-                            </a>
                             <button
                                 type="submit"
                                 class="cursor-pointer mt-7 flex w-full justify-center rounded-md bg-blue-950 px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-950 disabled:opacity-60"
                                 :disabled="login.processing"
                             >
-                                Log in
+                                Sign in
                             </button>
                         </form>
 

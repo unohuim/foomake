@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Auth;
 
 use App\Actions\Auth\DeliverIqWebsiteAccountEmails;
+use App\Actions\Auth\WebsiteSignInGrants;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\IqDomainMigrationController;
 use App\Http\Controllers\IqHandoverController;
@@ -263,9 +264,10 @@ final class IqHumanAuthorizationController extends Controller
                     ]);
                     $user = User::query()->create([
                         'tenant_id' => $tenant->id, 'name' => $name, 'email' => $identity['email'],
-                        'password' => Str::random(64), 'email_verified_at' => now(), 'website_activation_pending' => true,
+                        'password' => Str::random(64), 'email_verified_at' => now(),
                     ]);
                     $user->roles()->syncWithoutDetaching([Role::firstOrCreate(['name' => 'admin'])->id]);
+                    app(DeliverIqWebsiteAccountEmails::class)->welcome($user, $identity['site_url']);
                 }
                 DB::table('iq_human_sessions')->insert([
                     ...$sensitive,
@@ -300,29 +302,25 @@ final class IqHumanAuthorizationController extends Controller
         return $state ? $this->result(['account' => $state['account']]) : $this->problem('forbidden', 403);
     }
 
-    /** Request account email only for the verified person on their connected installation. */
-    public function requestAccountActivationEmail(Request $request): JsonResponse
+    /** Authorize a browser that initiated IQ sign-in on Foomake. */
+    public function issueWebsiteSignIn(Request $request, WebsiteSignInGrants $grants): JsonResponse
     {
         $token = $request->bearerToken();
         if (! is_string($token) || ! preg_match('/^[a-f0-9]{64}$/D', $token)) {
             return $this->problem('forbidden', 403);
         }
-        $id = DB::table('iq_human_sessions')->where('token_digest', hash('sha256', $token))->value('challenge_id');
-        $state = is_string($id) ? $this->sessionPayload($id, $token, requireConnectedSite: true) : null;
-        if (! $state) {
+        $human = DB::table('iq_human_sessions')->where('token_digest', hash('sha256', $token))->first();
+        if (! $human || ! $this->sessionPayload($human->challenge_id, $token)) {
             return $this->problem('forbidden', 403);
         }
-        if ($request->all() !== []) {
-            return $this->problem('invalid_request', 422);
-        }
-        if ($state['account']['website_activation_status'] !== 'pending') {
-            return $this->problem('account_already_activated', 409);
-        }
-        if (! app(DeliverIqWebsiteAccountEmails::class)->requestReplacement((int) $state['account']['user_id'])) {
-            return $this->problem('activation_email_cooldown', 429)->header('Retry-After', '60');
-        }
+        $input = $request->validate([
+            'challenge' => ['required', 'string', 'regex:/^[a-f0-9]{64}$/D'],
+            'origin' => ['required', 'string', 'max:300'],
+        ]);
+        $grant = $grants->issueIq($human, $input['challenge'], $input['origin']);
 
-        return $this->result(['requested' => true], 202);
+        return $grant ? $this->result(['grant' => $grant, 'expires_in' => 60], 201)
+            : $this->problem('handoff_unavailable', 409);
     }
 
     /** Revoke only the presented human session without changing installation or license state. */
@@ -344,13 +342,12 @@ final class IqHumanAuthorizationController extends Controller
     }
 
     /** Serialize the limited human bootstrap session using current identity and tenancy. */
-    private function sessionPayload(string $id, string $token, bool $requireConnectedSite = false): ?array
+    private function sessionPayload(string $id, string $token): ?array
     {
         $session = DB::table('iq_human_sessions')->where('challenge_id', $id)->first();
         $user = $session ? User::query()->find($session->user_id) : null;
         if (! $user || ! $user->hasVerifiedEmail() || (int) $user->tenant_id !== (int) $session->tenant_id
-            || $session->revoked_at !== null || now()->timestamp >= (int) $session->expires_at
-            || ($requireConnectedSite && ! IqHumanSession::activeInstallation($session))) {
+            || $session->revoked_at !== null || now()->timestamp >= (int) $session->expires_at) {
             return null;
         }
 
