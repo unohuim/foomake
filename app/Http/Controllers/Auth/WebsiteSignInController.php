@@ -24,14 +24,9 @@ final class WebsiteSignInController extends Controller
         $email = Str::lower($input['email']);
         $fingerprint = hash_hmac('sha256', $email, (string) config('app.key'));
         $cache = Cache::store('database');
-        $limits = new RateLimiter($cache);
-        $ip = 'website-magic-ip:' . hash('sha256', (string) $request->ip());
-        if ($limits->tooManyAttempts($ip, 10)) {
-            return response()->json(['code' => 'rate_limited'], 429)->header('Retry-After', (string) $limits->availableIn($ip));
-        }
-        $limits->hit($ip, 60);
+        $this->limitBrowser($request, 'magic-request', 10);
         if ($cache->add('magic-email:' . $fingerprint, true, 60)) {
-            $limits->attempt('magic-hour:' . $fingerprint, 5, fn () => $grants->queueMagic($email), 3600);
+            (new RateLimiter($cache))->attempt('magic-hour:' . $fingerprint, 5, fn () => $grants->queueMagic($email), 3600);
         }
 
         return response()->json(['requested' => true, 'retry_after' => 60], 202)->header('Cache-Control', 'no-store');
@@ -45,6 +40,7 @@ final class WebsiteSignInController extends Controller
     /** Open IQ sign-in in a publisher tab and bind its challenge to this browser session. */
     public function iq(Request $request, WebsiteSignInGrants $grants): Response
     {
+        $this->limitBrowser($request, 'iq-open', 30);
         $origin = $request->query('origin');
         abort_unless(is_string($origin) && WebsiteSignInGrants::origin($origin) === $origin
             && (str_starts_with($origin, 'https://') || preg_match('~^http://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$~D', $origin)), 400);
@@ -66,6 +62,7 @@ final class WebsiteSignInController extends Controller
 
     private function consume(Request $request, WebsiteSignInGrants $grants, string $purpose): JsonResponse
     {
+        $this->limitBrowser($request, $purpose . '-consume', 20);
         $input = $request->validate(['grant' => ['required', 'string', 'regex:/^[a-f0-9]{64}$/D']]);
         $binding = $request->session()->get('iq_browser_sign_in');
         $challenge = ($binding['expires'] ?? 0) > now()->timestamp ? $binding['value'] : null;
@@ -80,6 +77,17 @@ final class WebsiteSignInController extends Controller
         $route = app(TenantBillingEntitlement::class)->allowsMrpFor($user) ? 'dashboard' : 'iq.index';
 
         return response()->json(['redirect' => route($route, absolute: false)])->header('Cache-Control', 'no-store');
+    }
+
+    /** Enforce browser limits across PHP workers even when the default cache is request-local. */
+    private function limitBrowser(Request $request, string $action, int $maximum): void
+    {
+        $limits = new RateLimiter(Cache::store('database'));
+        $key = 'website-sign-in:' . $action . ':' . hash('sha256', (string) $request->ip());
+        abort_if($limits->tooManyAttempts($key, $maximum), 429, __('Too many requests.'), [
+            'Retry-After' => (string) $limits->availableIn($key),
+        ]);
+        $limits->hit($key, 60);
     }
 
     private function landing(string $purpose, ?string $origin = null, ?string $challenge = null): Response
