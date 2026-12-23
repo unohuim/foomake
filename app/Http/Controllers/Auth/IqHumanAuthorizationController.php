@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Auth;
 
+use App\Actions\Auth\DeliverIqWebsiteAccountEmails;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\IqDomainMigrationController;
 use App\Http\Controllers\IqHandoverController;
@@ -299,6 +300,31 @@ final class IqHumanAuthorizationController extends Controller
         return $state ? $this->result(['account' => $state['account']]) : $this->problem('forbidden', 403);
     }
 
+    /** Request account email only for the verified person on their connected installation. */
+    public function requestAccountActivationEmail(Request $request): JsonResponse
+    {
+        $token = $request->bearerToken();
+        if (! is_string($token) || ! preg_match('/^[a-f0-9]{64}$/D', $token)) {
+            return $this->problem('forbidden', 403);
+        }
+        $id = DB::table('iq_human_sessions')->where('token_digest', hash('sha256', $token))->value('challenge_id');
+        $state = is_string($id) ? $this->sessionPayload($id, $token, requireConnectedSite: true) : null;
+        if (! $state) {
+            return $this->problem('forbidden', 403);
+        }
+        if ($request->all() !== []) {
+            return $this->problem('invalid_request', 422);
+        }
+        if ($state['account']['website_activation_status'] !== 'pending') {
+            return $this->problem('account_already_activated', 409);
+        }
+        if (! app(DeliverIqWebsiteAccountEmails::class)->requestReplacement((int) $state['account']['user_id'])) {
+            return $this->problem('activation_email_cooldown', 429)->header('Retry-After', '60');
+        }
+
+        return $this->result(['requested' => true], 202);
+    }
+
     /** Revoke only the presented human session without changing installation or license state. */
     public function revoke(Request $request): JsonResponse
     {
@@ -318,12 +344,13 @@ final class IqHumanAuthorizationController extends Controller
     }
 
     /** Serialize the limited human bootstrap session using current identity and tenancy. */
-    private function sessionPayload(string $id, string $token): ?array
+    private function sessionPayload(string $id, string $token, bool $requireConnectedSite = false): ?array
     {
         $session = DB::table('iq_human_sessions')->where('challenge_id', $id)->first();
         $user = $session ? User::query()->find($session->user_id) : null;
         if (! $user || ! $user->hasVerifiedEmail() || (int) $user->tenant_id !== (int) $session->tenant_id
-            || $session->revoked_at !== null || now()->timestamp >= (int) $session->expires_at) {
+            || $session->revoked_at !== null || now()->timestamp >= (int) $session->expires_at
+            || ($requireConnectedSite && ! IqHumanSession::activeInstallation($session))) {
             return null;
         }
 

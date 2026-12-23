@@ -1,7 +1,7 @@
 openapi: "3.1.0"
 info:
   title: "FooMake Commercial Platform"
-  version: "1.0.13"
+  version: "1.0.14"
   description: "Authoritative shared commercial transport specification. Runtime availability depends on implementation and release acceptance. IQ endpoints are first-party interfaces."
 servers:
   -
@@ -2367,6 +2367,26 @@ paths:
             "application/json":
               schema: {"$ref":"#/components/schemas/Handover"}
         default: {"$ref":"#/components/responses/Problem"}
+  "/iq/account-activation/emails":
+    post:
+      operationId: "requestIqWebsiteActivationEmail"
+      summary: "Queue a website account activation email for the verified IQ person on their connected installation"
+      security:
+        - iqHumanBearer: []
+      responses:
+        "202":
+          description: "Request accepted or already queued. Delivery is asynchronous."
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required: ["requested"]
+                properties:
+                  requested: {type: "boolean", const: true}
+        "403": {"$ref":"#/components/responses/Problem"}
+        "409": {"$ref":"#/components/responses/Problem"}
+        "422": {"$ref":"#/components/responses/Problem"}
+        "429": {"$ref":"#/components/responses/RetryableProblem"}
   "/iq/human-session":
     get:
       operationId: "getIqHumanAccountStatus"

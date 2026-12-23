@@ -34,6 +34,19 @@ final class DeliverIqWebsiteAccountEmails
         ]);
     }
 
+    /** Keep one queued activation notice and replace only a previously sent link outside its cooldown. */
+    public function requestReplacement(int $userId): bool
+    {
+        $notice = DB::table(self::TABLE)->where('deduplication_key', 'activation:' . $userId);
+        $queued = (clone $notice)->whereNotNull('sent_at')
+            ->where('requested_at', '<=', now()->subMinute())->update([
+                'revision' => DB::raw('revision + 1'), 'requested_at' => now(),
+                'available_at' => now(), 'sent_at' => null, 'attempts' => 0,
+            ]);
+
+        return $queued > 0 || $notice->whereNull('sent_at')->whereNotNull('available_at')->exists();
+    }
+
     /** Send ready messages with a retry delay after a provider failure. */
     public function deliver(): void
     {

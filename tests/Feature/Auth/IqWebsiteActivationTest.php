@@ -66,3 +66,49 @@ it('renews expired activation links without disclosing an account or resending b
     $this->get($old)->assertGone();
     $this->assertDatabaseCount('iq_website_account_emails', 1);
 });
+
+it('queues activation only for a verified human on their connected website', function (): void {
+    $user = User::factory()->create(['website_activation_pending' => true]);
+    $token = bin2hex(random_bytes(32));
+    $installation = (string) Str::uuid();
+    $session = (string) Str::uuid();
+    $url = 'https://store.example.test/';
+    DB::table('iq_human_sessions')->insert([
+        'challenge_id' => $session, 'token_digest' => hash('sha256', $token),
+        'user_id' => $user->id, 'tenant_id' => $user->tenant_id,
+        'installation_uuid' => $installation, 'site_url' => $url, 'expires_at' => now()->addMinutes(10)->timestamp,
+    ]);
+    $endpoint = '/api/commercial/v1/iq/account-activation/emails';
+    $this->postJson($endpoint)->assertForbidden();
+    $this->withToken($token)->postJson($endpoint)->assertForbidden();
+    DB::table('iq_installations')->insert([
+        'id' => (string) Str::uuid(), 'tenant_id' => $user->tenant_id, 'installation_uuid' => $installation,
+        'site_url' => $url, 'site_digest' => hash('sha256', $url), 'environment' => 'production',
+        'public_key' => str_repeat('a', 64), 'access_digest' => str_repeat('b', 64),
+        'refresh_digest' => str_repeat('c', 64), 'access_expires_at' => now()->addMinutes(15)->timestamp,
+        'refresh_expires_at' => now()->addDays(90)->timestamp,
+    ]);
+    $message = 'activation:' . $user->id;
+    app(\App\Actions\Auth\DeliverIqWebsiteAccountEmails::class)->record($user, $installation, $url);
+    DB::table('iq_website_account_emails')->where('deduplication_key', $message)
+        ->update(['requested_at' => now()->subMinutes(2), 'sent_at' => now()->subMinutes(2)]);
+    $this->postJson($endpoint, ['email' => 'another@example.test'])->assertUnprocessable();
+    $this->postJson($endpoint)->assertAccepted()->assertJsonPath('requested', true);
+    $this->postJson($endpoint)->assertAccepted();
+    $this->assertDatabaseHas('iq_website_account_emails', ['deduplication_key' => $message, 'revision' => 2, 'sent_at' => null]);
+    DB::table('iq_website_account_emails')->where('deduplication_key', $message)->update(['sent_at' => now()]);
+    $this->postJson($endpoint)->assertTooManyRequests()->assertHeader('Retry-After');
+    $user->update(['website_activation_pending' => false]);
+    $this->postJson($endpoint)->assertConflict();
+    DB::table('iq_human_sessions')->where('challenge_id', $session)->update(['revoked_at' => now()->timestamp]);
+    $this->postJson($endpoint)->assertForbidden();
+});
+
+it('renders signed activation URLs intact in plain-text mail', function (): void {
+    $url = 'https://foomake.com/account/activation/example/1?expires=9876&signature=example';
+    $text = view('emails.iq-website-account-text', [
+        'activation' => true, 'website' => 'https://store.example.test/', 'email' => 'test@example.test',
+        'actionUrl' => $url, 'supportUrl' => 'https://foomake.com/',
+    ])->render();
+    expect($text)->toContain($url)->not->toContain('&amp;signature=');
+});

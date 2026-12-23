@@ -71,11 +71,7 @@ final class IqWebsiteActivationController extends Controller
         $user = User::query()->where('website_activation_pending', true)
             ->whereRaw('LOWER(email) = ?', [Str::lower($data['email'])])->first();
         if ($user && $user->hasVerifiedEmail()) {
-            DB::table(DeliverIqWebsiteAccountEmails::TABLE)->where('deduplication_key', 'activation:' . $user->id)
-                ->where('requested_at', '<=', now()->subMinute())->update([
-                    'revision' => DB::raw('revision + 1'), 'requested_at' => now(),
-                    'available_at' => now(), 'sent_at' => null, 'attempts' => 0,
-                ]);
+            app(DeliverIqWebsiteAccountEmails::class)->requestReplacement($user->id);
         }
 
         return redirect()->route('website-activation.resend-form')

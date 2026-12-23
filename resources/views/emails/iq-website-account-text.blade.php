@@ -5,13 +5,13 @@ Username: {{ $email }}
 
 @if ($activation)
 Your website is connected through IQ. Verify your Foomake account and create a password:
-{{ $actionUrl }}
+{!! $actionUrl !!}
 
 The link expires in 24 hours and can be used once. Sign in with your email and new password:
 {{ url('/login') }}
 @else
 Sign in using your existing Foomake email and password:
-{{ $actionUrl }}
+{!! $actionUrl !!}
 @endif
 
 Use your Foomake workspace to manage websites, subscriptions and licenses.
