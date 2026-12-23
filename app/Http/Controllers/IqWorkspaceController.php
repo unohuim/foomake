@@ -58,7 +58,11 @@ final class IqWorkspaceController extends Controller
     {
         Gate::authorize('commercial-publisher-manage');
 
+        $digest = config('services.iq.approved_stable_digest');
+
         return Inertia::render('Iq/Commercial', [
+            'stableApprovalDigest' => app()->environment('production') && is_string($digest)
+                && preg_match('/^[a-f0-9]{64}$/D', $digest) ? $digest : null,
             'preparedKeysets' => $trust->prepared(),
             'shell' => $shell->build($request),
             'catalogUrl' => route('admin.iq-commercial.catalog', absolute: false),

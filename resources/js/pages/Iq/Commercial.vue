@@ -21,6 +21,7 @@ const props = defineProps({
     rollbackUrl: { type: String, required: true },
     forceUpdatesAvailable: { type: Boolean, required: true },
     releaseApprovalAvailable: { type: Boolean, required: true },
+    stableApprovalDigest: { type: String, default: null },
     supportAvailable: { type: Boolean, required: true },
 });
 
@@ -160,7 +161,8 @@ const assignmentState = (site) => {
                         </ul>
                         <PublisherReleases :releases-url="releasesUrl" :candidate-url="candidateUrl"
                             :prepared-keysets="preparedKeysets"
-                            :approval-available="releaseApprovalAvailable" :force-updates-url="forceUpdatesUrl"
+                            :approval-available="releaseApprovalAvailable" :stable-approval-digest="stableApprovalDigest"
+                            :force-updates-url="forceUpdatesUrl"
                             :force-updates-available="forceUpdatesAvailable" :rollback-url="rollbackUrl" />
                     </section>
                     <section v-if="directoryPlugins.length" class="rounded-xl border border-slate-200 bg-white p-5">

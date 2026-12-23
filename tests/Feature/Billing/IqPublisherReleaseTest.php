@@ -149,3 +149,22 @@ it('keeps the approved private path readable from an independently opened adapte
         File::deleteDirectory($path);
     }
 });
+
+it('offers production release review only for the configured Stable digest', function (): void {
+    $operator = User::factory()->create();
+    $operator->roles()->attach(Role::firstOrCreate(['name' => 'super-admin'])->id);
+    $this->actingAs($operator);
+    $original = app()->environment();
+    app()->instance('env', 'production');
+    try {
+        config(['services.iq.approved_stable_digest' => 'invalid']);
+        $this->get('/admin/iq-commercial')->assertInertia(fn ($page) => $page
+            ->where('releaseApprovalAvailable', false)->where('stableApprovalDigest', null));
+        $digest = hash('sha256', 'approved candidate');
+        config(['services.iq.approved_stable_digest' => $digest]);
+        $this->get('/admin/iq-commercial')->assertInertia(fn ($page) => $page
+            ->where('releaseApprovalAvailable', false)->where('stableApprovalDigest', $digest));
+    } finally {
+        app()->instance('env', $original);
+    }
+});

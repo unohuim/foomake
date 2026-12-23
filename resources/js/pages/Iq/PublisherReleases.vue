@@ -7,6 +7,7 @@ const props = defineProps({
     preparedKeysets: { type: Array, required: true },
     candidateUrl: { type: String, required: true },
     approvalAvailable: { type: Boolean, required: true },
+    stableApprovalDigest: { type: String, default: null },
     forceUpdatesUrl: { type: String, required: true },
     rollbackUrl: { type: String, required: true },
     forceUpdatesAvailable: { type: Boolean, required: true },
@@ -133,12 +134,22 @@ function submitCandidate(event) {
     });
 }
 
+function canReviewRelease(release) {
+    return (props.approvalAvailable && release.status !== "withdrawn")
+        || (props.stableApprovalDigest === release.sha256 && release.status === "candidate");
+}
+
 function selectRelease(release) {
     commandRelease.value = null;
     selected.value = release;
     Object.assign(approval, {
         action: release.status === "candidate" ? "publish" : "promote",
-        channel: "stable", reason: "", advisory: "", password: "",
+        channel: "stable",
+        reason: props.stableApprovalDigest
+            ? `Owner authorized Stable publication of Referrals Pro ${release.version} with SHA-256 ${release.sha256}.`
+            : "",
+        advisory: "",
+        password: "",
     });
     approvalRetry = {};
 }
@@ -241,7 +252,7 @@ onMounted(() => run(() => load()));
         <p v-if="error" role="alert" class="rounded-lg bg-red-50 p-3 text-sm text-red-800">{{ error }}</p>
         <p v-if="notice" role="status" class="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900">{{ notice }}</p>
         <p v-if="!busy && releases.length === 0 && !error" class="text-sm text-slate-600">No release candidates yet.</p>
-        <p v-if="!approvalAvailable" class="text-sm text-slate-600">Release approval is disabled in this environment.</p>
+        <p v-if="!approvalAvailable && !stableApprovalDigest" class="text-sm text-slate-600">Release approval is disabled in this environment.</p>
 
         <ul v-if="releases.length" class="space-y-2">
             <li v-for="release in releases" :key="release.id" class="space-y-2 rounded-lg border border-slate-200 p-3 text-sm">
@@ -263,7 +274,7 @@ onMounted(() => run(() => load()));
                     <span class="ml-2 break-all font-mono text-xs">{{ release.commit }}</span>
                 </p>
                 <p v-else class="text-slate-600">Manual upload</p>
-                <button v-if="approvalAvailable && release.status !== 'withdrawn'" type="button" :disabled="busy"
+                <button v-if="canReviewRelease(release)" type="button" :disabled="busy"
                     class="font-semibold text-blue-700 underline" @click="selectRelease(release)">Review release {{ release.version }}</button>
                 <button v-if="forceUpdatesAvailable && release.status === 'published' && release.channels.length"
                     type="button" :disabled="busy" class="ml-3 font-semibold text-blue-700 underline"
@@ -277,7 +288,8 @@ onMounted(() => run(() => load()));
 
         <form v-if="selected" class="space-y-3 rounded-lg border border-slate-200 p-3" @submit.prevent="approve">
             <h3 class="font-semibold">Release action for {{ selected.version }}</h3>
-            <label class="block text-sm">Action
+            <p v-if="stableApprovalDigest" class="text-sm">Publish this approved release to Stable.</p>
+            <label v-else class="block text-sm">Action
                 <select v-model="approval.action" :class="formInput">
                     <template v-if="selected.status === 'candidate'">
                         <option value="publish">Publish</option>
@@ -289,7 +301,7 @@ onMounted(() => run(() => load()));
                     </template>
                 </select>
             </label>
-            <label v-if="approval.action !== 'withdraw'" class="block text-sm">Channel
+            <label v-if="!stableApprovalDigest && approval.action !== 'withdraw'" class="block text-sm">Channel
                 <select v-model="approval.channel" :class="formInput">
                     <option v-for="[value, label] of Object.entries(channels)" :key="value" :value="value">{{ label }}</option>
                 </select>
