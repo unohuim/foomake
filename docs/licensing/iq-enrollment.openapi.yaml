@@ -21,6 +21,11 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Challenge'}
+        '404':
+          description: installation_missing. The verified tenant has no installation for its declared site. An explicitly confirmed reconnect may start a standard signed enrollment with the same declaration and identity.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Problem'}
         default: {$ref: '#/components/responses/Problem'}
   /iq/enrollment/{id}/proof:
     post:

@@ -57,10 +57,15 @@ final class IqInstallationEnrollmentController extends Controller
         unset($claim['reconnect']);
         $target = null;
         if ($reconnect) {
+            if ($human->sensitive_action !== null || $human->recovery_consumed_at !== null) {
+                return $this->problem('installation_conflict', 409);
+            }
             $target = DB::table('iq_installations')->where('tenant_id', $human->tenant_id)
                 ->where('site_digest', IqDeclaredSite::digest((int) $human->tenant_id, $site))->first();
-            if (! $target || IqHandoverController::sourceRestricted($target) || $human->sensitive_action !== null || $human->recovery_consumed_at !== null
-                || $target->environment !== $claim['environment']) {
+            if (! $target) {
+                return $this->problem('installation_missing', 404);
+            }
+            if (IqHandoverController::sourceRestricted($target) || $target->environment !== $claim['environment']) {
                 return $this->problem('installation_conflict', 409);
             }
         }

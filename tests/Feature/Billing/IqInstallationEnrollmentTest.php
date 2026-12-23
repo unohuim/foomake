@@ -129,6 +129,17 @@ it('refuses unsafe destinations, wrong context and expired challenges before the
     ])->assertConflict();
 });
 
+it('reports a missing declared installation only to the verified enrollment session', function (): void {
+    $recovery = $this->claim + ['reconnect' => true];
+    $this->postJson($this->base, $recovery)->assertForbidden();
+    $this->withToken($this->token)->postJson($this->base, $recovery)->assertNotFound()
+        ->assertJsonPath('code', 'installation_missing');
+    $this->assertDatabaseCount('iq_installation_enrollments', 0);
+    $this->postJson($this->base, $this->claim)->assertCreated()->assertJsonMissingPath('reconnect');
+    DB::table('iq_human_sessions')->update(['recovery_consumed_at' => now()->timestamp]);
+    $this->postJson($this->base, $recovery)->assertConflict();
+});
+
 it('enrolls a private installation without DNS or an operator pin', function (): void {
     $this->site = 'http://127.0.0.1:48202/';
     $this->claim['site_url'] = $this->site;
@@ -182,7 +193,7 @@ it('reconnects the same tenant allocation and rejects stale parallel and superse
     $outside = [...$this->claim, 'installation_uuid' => (string) Str::uuid()];
     $foreign = $newSession($other, $outside['installation_uuid']);
     $this->withToken($foreign)->postJson($this->base, $outside + ['reconnect' => true])
-        ->assertConflict();
+        ->assertNotFound()->assertJsonPath('code', 'installation_missing');
 
     $new = sodium_crypto_sign_keypair();
     $replacement = [...$this->claim, 'installation_uuid' => (string) Str::uuid(),
