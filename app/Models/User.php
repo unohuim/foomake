@@ -30,8 +30,15 @@ class User extends Authenticatable implements MustVerifyEmail
         'name',
         'email',
         'email_verified_at',
+        'website_activation_pending',
         'password',
     ];
+
+    /** Describe whether this IQ identity can sign in to the website. */
+    public function websiteActivationStatus(): string
+    {
+        return $this->website_activation_pending ? 'pending' : 'activated';
+    }
 
     /**
      * Get the tenant that owns the user.
@@ -98,6 +105,7 @@ class User extends Authenticatable implements MustVerifyEmail
     {
         return [
             'email_verified_at' => 'datetime',
+            'website_activation_pending' => 'boolean',
             'password' => 'hashed',
         ];
     }

@@ -320,6 +320,9 @@ watch(
                                 </button>
                             </div>
 
+                            <a href="/account/activation" class="mt-4 inline-block text-sm font-medium text-blue-950 underline">
+                                Activate an IQ account
+                            </a>
                             <button
                                 type="submit"
                                 class="cursor-pointer mt-7 flex w-full justify-center rounded-md bg-blue-950 px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-950 disabled:opacity-60"

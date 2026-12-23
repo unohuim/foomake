@@ -1,5 +1,6 @@
 <?php
 
+use App\Actions\Auth\DeliverIqWebsiteAccountEmails;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Notifications\IqDowngradeReminder;
@@ -42,6 +43,12 @@ Artisan::command('iq:prune-human-authorization', function (): void {
 })->purpose('Remove expired IQ human bootstrap records.');
 
 Schedule::command('iq:prune-human-authorization')->hourly()->withoutOverlapping();
+
+Artisan::command('iq:deliver-website-account-emails', function (DeliverIqWebsiteAccountEmails $delivery): void {
+    $delivery->deliver();
+})->purpose('Send pending Foomake account activation and website connection emails.');
+
+Schedule::command('iq:deliver-website-account-emails')->everyMinute()->withoutOverlapping();
 
 Artisan::command('iq:collect-wordpress-stats {--scheduled}', function (WordPressDirectoryAnalytics $analytics): int {
     $failures = $analytics->collect($this->option('scheduled') ? 'scheduled' : 'cli');

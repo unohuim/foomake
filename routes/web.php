@@ -140,7 +140,7 @@ Route::prefix('/api/wordpress-plugin')
 
 Route::get('/iq/{section?}', [IqWorkspaceController::class, 'show'])
     ->middleware(['auth', EnsureEmailVerifiedOrInGracePeriod::class])
-    ->whereIn('section', ['products', 'websites', 'licenses', 'discover', 'support'])
+    ->whereIn('section', ['products', 'websites', 'subscriptions', 'licenses', 'discover', 'support'])
     ->name('iq.index');
 
 Route::prefix('/iq/agency')->middleware(['auth', 'verified'])->group(function (): void {
@@ -269,6 +269,7 @@ Route::prefix('/api/commercial/v1/iq')->withoutMiddleware([
         ->whereUuid('challengeId')->middleware('throttle:30,1');
     Route::post('human-auth/requests/{challengeId}/exchange', [IqHumanAuthorizationController::class, 'exchange'])
         ->whereUuid('challengeId')->middleware('throttle:30,1');
+    Route::get('human-session', [IqHumanAuthorizationController::class, 'accountStatus'])->middleware('throttle:30,1');
     Route::delete('human-session', [IqHumanAuthorizationController::class, 'revoke'])->middleware('throttle:30,1');
     Route::post('enrollment', [IqInstallationEnrollmentController::class, 'start'])->middleware('throttle:15,1,iq-enroll');
     Route::post('enrollment/{id}/proof', [IqInstallationEnrollmentController::class, 'proof'])

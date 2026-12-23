@@ -28,11 +28,17 @@ final class IqWorkspaceController extends Controller
      */
     public function show(Request $request, AuthShellPayloadBuilder $shell, string $section = 'products'): Response
     {
-        abort_unless($request->user()->tenant_id, 403);
+        $user = $request->user();
+        abort_unless($user->tenant_id, 403);
+        $authorized = $user->hasVerifiedEmail()
+            && ($user->hasRole('admin') || $user->can('billing-subscription-manage'));
+
 
         return Inertia::render('Iq/Index', [
             'shell' => $shell->build($request),
             'section' => $section,
+            'accountInventory' => $authorized ? $this->accountInventory((int) $user->tenant_id, $section) : [],
+            'accountInventoryAuthorized' => $authorized,
             'products' => $section === 'discover'
                 ? CommercialCatalogProduct::query()->advertised()->orderBy('name')->limit(30)->get()->map->catalogEntry()
                 : [],
@@ -44,6 +50,62 @@ final class IqWorkspaceController extends Controller
                 && DB::table('tenants')->where('id', $request->user()->tenant_id)->where('iq_agency_enabled', true)->exists()
                 ? route('iq.agency.index', absolute: false) : null,
         ]);
+    }
+
+    /**
+     * Show connected websites and provider-backed records for this tenant.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function accountInventory(int $tenant, string $section): array
+    {
+        $result = match ($section) {
+            'websites' => DB::table('iq_installations')->where('tenant_id', $tenant)
+                ->orderBy('site_url')->limit(100)->get(['id', 'site_url', 'environment', 'revoked_at', 'refresh_expires_at']),
+            'subscriptions' => DB::table('commercial_billing_agreements')->where('tenant_id', $tenant)
+                ->whereNotNull('stripe_subscription_id')->orderByDesc('paid_through')->limit(100)
+                ->get(['id', 'product_id', 'currency', 'interval', 'quantity', 'paid_through', 'cancel_at_period_end']),
+            'licenses' => DB::table('iq_commercial_allocations as allocation')
+                ->join('iq_installations as site', 'site.id', '=', 'allocation.installation_id')
+                ->join('commercial_billing_agreements as agreement', 'agreement.id', '=', 'allocation.agreement_id')
+                ->where('site.tenant_id', $tenant)->where('agreement.tenant_id', $tenant)
+                ->whereNotNull('agreement.last_paid_invoice_id')->whereNotNull('agreement.stripe_subscription_id')
+                ->orderBy('site.site_url')->limit(100)
+                ->get(['site.id', 'site.site_url', 'site.revoked_at', 'agreement.product_id', 'agreement.paid_through',
+                    'allocation.deactivated_at', 'agreement.renewal_failure_invoice_id',
+                    'agreement.renewal_failure_period_end', 'agreement.renewal_failure_first_at',
+                    'agreement.renewal_cutoff_canceled_at', 'agreement.cancel_at_period_end']),
+            default => collect(),
+        };
+
+        $now = now()->timestamp;
+
+        return $result->map(static function (object $row) use ($section, $now): array {
+            $state = match ($section) {
+                'websites' => $row->revoked_at !== null ? 'Disconnected'
+                    : ((int) $row->refresh_expires_at > $now ? 'Connected' : 'Needs reconnection'),
+                'licenses' => match (true) {
+                    $row->deactivated_at !== null => 'Deactivated',
+                    $row->revoked_at !== null => 'Website disconnected',
+                    (int) $row->paid_through > $now => 'Paid through',
+                    CommercialStripeBilling::graceEndsAt($row, $now) > $now => 'Payment grace period',
+                    default => 'Outside paid period',
+                },
+                default => $row->cancel_at_period_end ? 'Ends after the paid period' : null,
+            };
+
+            return [
+                'id' => $row->id, 'website' => $row->site_url ?? null, 'environment' => $row->environment ?? null,
+                'product' => match ($row->product_id ?? null) {
+                    'foomake-referrals-pro' => 'Referrals Pro',
+                    default => $row->product_id ?? null,
+                },
+                'currency' => isset($row->currency) ? strtoupper($row->currency) : null,
+                'interval' => $row->interval ?? null, 'seats' => $row->quantity ?? null,
+                'paidThrough' => isset($row->paid_through) ? Carbon::createFromTimestampUTC((int) $row->paid_through)->toDateString() : null,
+                'state' => $state,
+            ];
+        })->all();
     }
 
     /**

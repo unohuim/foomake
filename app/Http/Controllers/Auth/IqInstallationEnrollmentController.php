@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Auth;
 
+use App\Actions\Auth\DeliverIqWebsiteAccountEmails;
 use App\Http\Controllers\Controller;
+use App\Models\User;
 use App\Http\Controllers\IqPublisherTrustController;
 use App\Http\Controllers\IqHandoverController;
 use App\Support\Billing\CommercialStripeBilling;
@@ -205,6 +207,10 @@ final class IqInstallationEnrollmentController extends Controller
                     'consumed_at' => $now, 'issued_installation_id' => $installation, 'exchange_nonce' => $requestNonce,
                 ]);
                 $this->audit($installation, $reconnecting ? 'reconnected' : ($existing ? 'reauthorized' : 'enrolled'), (int) $human->user_id);
+                if (! $existing) {
+                    $user = User::query()->findOrFail($human->user_id);
+                    app(DeliverIqWebsiteAccountEmails::class)->record($user, $installation, $row->site_url);
+                }
 
                 return $tokens;
             }, 3);

@@ -262,7 +262,7 @@ final class IqHumanAuthorizationController extends Controller
                     ]);
                     $user = User::query()->create([
                         'tenant_id' => $tenant->id, 'name' => $name, 'email' => $identity['email'],
-                        'password' => Str::random(64), 'email_verified_at' => now(),
+                        'password' => Str::random(64), 'email_verified_at' => now(), 'website_activation_pending' => true,
                     ]);
                     $user->roles()->syncWithoutDetaching([Role::firstOrCreate(['name' => 'admin'])->id]);
                 }
@@ -284,6 +284,19 @@ final class IqHumanAuthorizationController extends Controller
         }
 
         return $result === null ? $this->problem('verification_failed', 409) : $this->result($result, 201);
+    }
+
+    /** Read current website activation using only the existing verified IQ human session. */
+    public function accountStatus(Request $request): JsonResponse
+    {
+        $token = $request->bearerToken();
+        if (! is_string($token) || ! preg_match('/^[a-f0-9]{64}$/D', $token)) {
+            return $this->problem('forbidden', 403);
+        }
+        $id = DB::table('iq_human_sessions')->where('token_digest', hash('sha256', $token))->value('challenge_id');
+        $state = is_string($id) ? $this->sessionPayload($id, $token) : null;
+
+        return $state ? $this->result(['account' => $state['account']]) : $this->problem('forbidden', 403);
     }
 
     /** Revoke only the presented human session without changing installation or license state. */
@@ -320,6 +333,7 @@ final class IqHumanAuthorizationController extends Controller
             'account' => [
                 'user_id' => (string) $user->id, 'tenant_id' => (string) $session->tenant_id,
                 'email_verified' => true, 'permissions' => [], 'product_grants' => [],
+                'website_activation_status' => $user->websiteActivationStatus(),
             ],
         ];
         if ($session->sensitive_action !== null && $session->sensitive_consumed_at === null

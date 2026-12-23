@@ -1,7 +1,7 @@
 openapi: "3.1.0"
 info:
   title: "FooMake Commercial Platform"
-  version: "1.0.12"
+  version: "1.0.13"
   description: "Authoritative shared commercial transport specification. Runtime availability depends on implementation and release acceptance. IQ endpoints are first-party interfaces."
 servers:
   -
@@ -2368,6 +2368,22 @@ paths:
               schema: {"$ref":"#/components/schemas/Handover"}
         default: {"$ref":"#/components/responses/Problem"}
   "/iq/human-session":
+    get:
+      operationId: "getIqHumanAccountStatus"
+      summary: "Read current account status for the verified IQ human identity"
+      security:
+        - iqHumanBearer: []
+      responses:
+        "200":
+          description: "Current account, including the website activation status"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required: ["account"]
+                properties:
+                  account: {"$ref":"#/components/schemas/Account"}
+        default: {"$ref":"#/components/responses/Problem"}
     delete:
       operationId: "revokeIqHumanSession"
       summary: "Revoke the calling IQ human credential without changing installation or billing"
@@ -2893,6 +2909,10 @@ components:
           maxLength: 128
         email_verified:
           type: "boolean"
+        website_activation_status:
+          type: "string"
+          enum: ["pending", "activated"]
+          description: "Whether this identity may sign into Foomake.com. This is independent of website connection."
         permissions:
           type: "array"
           items:

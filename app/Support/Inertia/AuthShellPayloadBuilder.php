@@ -259,6 +259,7 @@ class AuthShellPayloadBuilder
             foreach ([
                 'products' => 'My Products',
                 'websites' => 'Websites',
+                'subscriptions' => 'Subscriptions',
                 'licenses' => 'Licenses',
                 'discover' => 'Discover',
                 'support' => 'Support',

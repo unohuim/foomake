@@ -47,7 +47,12 @@ it('enrolls a verified identity once and does not start an MRP trial', function 
     ])->assertConflict();
     $exchange = $this->postJson("$this->base/$challenge/exchange", $input + ['installation_uuid' => $this->installation], [
         'Idempotency-Key' => 'exchange-enroll-test',
-    ])->assertCreated()->assertJsonPath('account.email_verified', true)->assertJsonMissingPath('commercial_authorization');
+    ])->assertCreated()->assertJsonPath('account.email_verified', true)->assertJsonPath('account.website_activation_status', 'pending')
+        ->assertJsonMissingPath('commercial_authorization');
+    $this->getJson('/api/commercial/v1/iq/human-session')->assertForbidden();
+    $this->withToken($exchange->json('access_token'))->getJson('/api/commercial/v1/iq/human-session')->assertOk()
+        ->assertJsonPath('account.website_activation_status', 'pending')->assertJsonMissingPath('access_token');
+    $this->assertDatabaseCount('iq_website_account_emails', 0);
     $this->postJson("$this->base/$challenge/exchange", $input + ['installation_uuid' => $this->installation], [
         'Idempotency-Key' => 'copy-proof-replay-test',
     ])->assertConflict();
@@ -73,7 +78,8 @@ it('reuses an existing verified identity and rejects an unverified account witho
     $this->postJson("$this->base/$challenge/exchange", $input, ['Idempotency-Key' => 'existing-exchange'])->assertConflict();
     $original->forceFill(['email_verified_at' => now()])->save();
     $this->postJson("$this->base/$challenge/exchange", $input, ['Idempotency-Key' => 'existing-exchange'])
-        ->assertCreated()->assertJsonPath('account.user_id', (string) $original->id);
+        ->assertCreated()->assertJsonPath('account.user_id', (string) $original->id)
+        ->assertJsonPath('account.website_activation_status', 'activated');
     expect(User::query()->count())->toBe(1)->and(Tenant::query()->count())->toBe(1);
 });
 

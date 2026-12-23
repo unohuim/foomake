@@ -38,6 +38,7 @@ beforeEach(function (): void {
 
 it('requires signed installation-key possession and exchanges proof only once', function (): void {
     $challenge = $this->withToken($this->token)->postJson($this->base, $this->claim)->assertCreated()->json();
+    $this->user->update(['website_activation_pending' => true]);
     $requestNonce = bin2hex(random_bytes(16));
     $poll = ['request_nonce' => $requestNonce, 'signature' => ($this->signIq)($challenge, 'poll', $requestNonce)];
     $this->withToken(bin2hex(random_bytes(32)))->postJson("$this->base/{$challenge['id']}/proof", $poll)->assertForbidden();
@@ -58,6 +59,10 @@ it('requires signed installation-key possession and exchanges proof only once', 
     $issued = $this->postJson("$this->base/{$challenge['id']}/exchange", $input)->assertCreated()->json();
     $this->postJson("$this->base/{$challenge['id']}/exchange", $input)->assertCreated()
         ->assertJsonPath('access_token', $issued['access_token']);
+    $this->assertDatabaseCount('iq_website_account_emails', 1);
+    $this->assertDatabaseHas('iq_website_account_emails', [
+        'user_id' => $this->user->id, 'kind' => 'activation', 'site_url' => $this->site,
+    ]);
     $replay = bin2hex(random_bytes(16));
     $this->postJson("$this->base/{$challenge['id']}/exchange", [
         'request_nonce' => $replay, 'signature' => ($this->signIq)($challenge, 'exchange', $replay), 'exchange_proof' => $proof,
@@ -217,6 +222,8 @@ it('reconnects the same tenant allocation and rejects stale parallel and superse
         ])->assertForbidden();
     $this->assertDatabaseCount('iq_installations', 1);
     $this->assertDatabaseCount('iq_commercial_allocations', 1);
+    $this->assertDatabaseCount('iq_website_account_emails', 1);
+    $this->assertDatabaseHas('iq_website_account_emails', ['user_id' => $this->user->id, 'kind' => 'connection']);
     $this->assertDatabaseHas('iq_installation_audits', ['installation_id' => $first['installation_id'], 'action' => 'reconnected']);
     $outsideKey = sodium_crypto_sign_keypair();
     $outside['public_key'] = base64_encode(sodium_crypto_sign_publickey($outsideKey));

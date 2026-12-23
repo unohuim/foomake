@@ -1,5 +1,5 @@
 <script setup>
-import { Head, Link } from "@inertiajs/vue3";
+import { Head, Link, usePage } from "@inertiajs/vue3";
 import { computed } from "vue";
 
 import AuthShell from "../../layouts/AuthShell.vue";
@@ -8,10 +8,13 @@ const props = defineProps({
     shell: { type: Object, required: true },
     section: { type: String, required: true },
     products: { type: Array, required: true },
+    accountInventory: { type: Array, default: () => [] },
+    accountInventoryAuthorized: { type: Boolean, default: false },
     billingUrl: { type: String, default: null },
     agencyUrl: { type: String, default: null },
 });
 
+const page = usePage();
 const tabs = computed(() => props.shell.navigation.groups.find((group) => group.key === "iq")?.items ?? []);
 const discoverUrl = computed(() => tabs.value.find((item) => item.key === "discover")?.url);
 </script>
@@ -22,6 +25,9 @@ const discoverUrl = computed(() => tabs.value.find((item) => item.key === "disco
     <AuthShell :shell="shell" title="IQ by Foomake" :show-header="false">
         <div class="h-full overflow-y-auto bg-slate-50">
             <div class="mx-auto max-w-7xl px-4 py-5 lg:px-8">
+                <p v-if="page.props.flash?.status" role="status" class="mb-4 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900">
+                    {{ page.props.flash.status }}
+                </p>
                 <header class="flex items-center gap-3">
                     <span class="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-blue-700 text-xl font-bold text-white shadow-sm" aria-hidden="true">IQ</span>
                     <div>
@@ -51,7 +57,7 @@ const discoverUrl = computed(() => tabs.value.find((item) => item.key === "disco
                 <div v-if="section === 'products'" class="mt-4 grid gap-4 lg:grid-cols-3">
                     <section class="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-2">
                         <h2 class="font-semibold">My Products</h2>
-                        <p class="mt-3 text-sm text-slate-600">Commercial product access is not available in this workspace yet.</p>
+                        <p class="mt-3 text-sm text-slate-600">View the websites, subscriptions and licenses associated with your Foomake account.</p>
                         <Link v-if="discoverUrl" :href="discoverUrl" class="mt-4 inline-block rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800">
                             Discover products
                         </Link>
@@ -66,16 +72,23 @@ const discoverUrl = computed(() => tabs.value.find((item) => item.key === "disco
                 </div>
 
                 <section v-else class="mt-5 rounded-xl border border-slate-200 bg-white p-5">
-                    <div v-if="section === 'websites'">
-                        <Link v-if="agencyUrl" :href="agencyUrl" class="mb-3 inline-block text-sm font-semibold text-blue-700 hover:underline">
+                    <div v-if="['websites', 'subscriptions', 'licenses'].includes(section)">
+                        <Link v-if="section === 'websites' && agencyUrl" :href="agencyUrl" class="mb-3 inline-block text-sm font-semibold text-blue-700 hover:underline">
                             Manage agency
                         </Link>
-                        <h2 class="font-semibold">Websites</h2>
-                        <p class="mt-3 text-sm text-slate-600">Commercial website registration is not available yet.</p>
-                    </div>
-                    <div v-else-if="section === 'licenses'">
-                        <h2 class="font-semibold">Licenses</h2>
-                        <p class="mt-3 text-sm text-slate-600">Plugin license management is not available yet.</p>
+                        <h2 class="font-semibold capitalize">{{ section }}</h2>
+                        <p v-if="!accountInventoryAuthorized" class="mt-3 text-sm text-slate-600">Ask your account administrator for access.</p>
+                        <p v-else-if="!accountInventory.length" class="mt-3 text-sm text-slate-600">No {{ section }} are recorded for this account yet.</p>
+                        <ul v-else class="mt-3 divide-y divide-slate-100">
+                            <li v-for="item in accountInventory" :key="[item.id, item.product].join(':')" class="space-y-1 py-3 text-sm">
+                                <h3 class="break-words font-semibold">{{ item.product || item.website }}</h3>
+                                <p v-if="item.product && item.website" class="break-words text-slate-600">{{ item.website }}</p>
+                                <p v-if="item.environment" class="text-slate-600 capitalize">{{ item.environment }}</p>
+                                <p v-if="item.seats" class="text-slate-600">{{ item.seats }} {{ item.seats === 1 ? "website" : "websites" }} · {{ item.currency }} · {{ item.interval === "year" ? "Annual" : "Monthly" }}</p>
+                                <p v-if="item.state">{{ item.state }}</p>
+                                <p v-if="item.paidThrough" class="text-slate-600">Paid through {{ item.paidThrough }} (UTC)</p>
+                            </li>
+                        </ul>
                     </div>
                     <div v-else-if="section === 'discover'">
                         <h2 class="font-semibold">Discover</h2>

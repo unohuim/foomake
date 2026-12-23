@@ -5,6 +5,7 @@ use App\Http\Controllers\Auth\ConfirmablePasswordController;
 use App\Http\Controllers\Auth\EmailVerificationNotificationController;
 use App\Http\Controllers\Auth\EmailVerificationPromptController;
 use App\Http\Controllers\Auth\InvitedRegisteredUserController;
+use App\Http\Controllers\Auth\IqWebsiteActivationController;
 use App\Http\Controllers\Auth\NewPasswordController;
 use App\Http\Controllers\Auth\PasswordController;
 use App\Http\Controllers\Auth\PasswordResetLinkController;
@@ -20,6 +21,15 @@ Route::middleware('guest')->group(function () {
 
     Route::post('login', [AuthenticatedSessionController::class, 'store'])
         ->name('login');
+
+    Route::get('account/activation', [IqWebsiteActivationController::class, 'resendForm'])
+        ->name('website-activation.resend-form');
+    Route::post('account/activation/resend', [IqWebsiteActivationController::class, 'resend'])
+        ->middleware('throttle:6,1')->name('website-activation.resend');
+    Route::get('account/activation/{notice}/{revision}', [IqWebsiteActivationController::class, 'show'])
+        ->whereUuid('notice')->whereNumber('revision')->middleware('throttle:20,1')->name('website-activation.show');
+    Route::post('account/activation/{notice}/{revision}', [IqWebsiteActivationController::class, 'activate'])
+        ->whereUuid('notice')->whereNumber('revision')->middleware('throttle:10,1');
 
     Route::post('forgot-password', [PasswordResetLinkController::class, 'store'])
         ->name('password.email');
