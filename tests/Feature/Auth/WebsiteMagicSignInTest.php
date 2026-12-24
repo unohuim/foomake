@@ -44,6 +44,10 @@ it('rejects expired grants', function (): void {
     $this->travel(16)->minutes();
     $this->postJson('/sign-in/magic', ['grant' => $grant])->assertGone();
     $this->assertGuest();
+
+    $existing = User::factory()->create();
+    $this->actingAs($existing)->postJson('/sign-in/magic', ['grant' => $grant])->assertGone();
+    $this->assertAuthenticatedAs($existing);
 });
 
 it('binds an IQ grant to a live human, installation, origin and original publisher browser', function (): void {

@@ -15,6 +15,9 @@ rules:
   - super-admin bypasses checks via Gate::before.
   - Browser unauthenticated redirects must send users to /?auth=login so the public home page opens the login drawer instead of rendering /login.
   - Session-expired browser responses may redirect to /?auth=login; JSON/API callers must keep JSON unauthenticated or expired-session responses.
+  - A valid password, magic link, or IQ website sign-in grant can replace the authenticated account in the current browser profile.
+  - On account replacement, destroy the previous session and replace its local remember cookie and CSRF token while preserving sessions and remember tokens on other devices.
+  - After an account replacement, authorize browser writes using the current document or form token and force stale Inertia navigation to load a fresh document.
 public_interface:
   - Gate::allows
   - Gate::authorize
