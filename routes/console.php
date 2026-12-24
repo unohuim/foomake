@@ -34,8 +34,8 @@ Artisan::command('iq:inspect-production-persistence', function (ReferralsProLaun
 Artisan::command('iq:prune-human-authorization', function (): void {
     $now = now()->timestamp;
     DB::table('iq_human_sessions')->where('expires_at', '<=', $now)
-        ->where(fn ($query) => $query->whereNull('website_expires_at')
-            ->orWhere('website_expires_at', '<=', $now)->orWhereNotNull('revoked_at'))
+        ->where(fn ($query) => $query->whereNull('website_token_digest')
+            ->orWhereNotNull('revoked_at')->orWhereNotNull('website_revoked_at'))
         ->delete();
     DB::table('iq_sandbox_archive_grants')->where('expires_at', '<=', $now)->delete();
     DB::table('iq_private_update_grants')->where('expires_at', '<=', $now)->delete();

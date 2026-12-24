@@ -85,7 +85,9 @@ it('requires signed installation-key possession and exchanges proof only once', 
     $this->withToken($issued['access_token'])->getJson('/api/commercial/v1/installation/context')->assertForbidden();
     $target = $issued['installation_id'];
     $remote = "/api/commercial/v1/installations/$target/credentials";
-    $this->withToken($this->token)->deleteJson($remote)->assertForbidden();
+    $website = $this->withToken($this->token)->postJson('/api/commercial/v1/iq/website-verification', ['persistent' => true])
+        ->assertCreated()->assertJsonMissingPath('expires_at')->json('verification_token');
+    $this->deleteJson($remote)->assertForbidden();
 
     Notification::fake();
     $verifier = bin2hex(random_bytes(32));
@@ -113,6 +115,7 @@ it('requires signed installation-key possession and exchanges proof only once', 
     $this->deleteJson($remote, [], $headers)->assertOk();
     $this->deleteJson($remote, [], $headers)->assertOk();
     $this->deleteJson($remote, [], ['Idempotency-Key' => (string) Str::uuid()] + $headers)->assertConflict();
+    $this->withToken($website)->getJson('/api/commercial/v1/iq/website-verification')->assertForbidden();
     $this->withToken($next['access_token']);
     $this->getJson('/api/commercial/v1/installation/context')->assertForbidden();
     $this->postJson('/api/commercial/v1/iq/installation-rotation', $request)->assertForbidden();

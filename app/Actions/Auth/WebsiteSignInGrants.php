@@ -18,6 +18,8 @@ final class WebsiteSignInGrants
 {
     private const TABLE = 'website_sign_in_grants';
 
+    private const ROTATIONS = 'iq_website_verification_rotations';
+
     /** Queue an indistinguishable request before resolving the verified address. */
     public function queueMagic(string $email): void
     {
@@ -41,23 +43,82 @@ final class WebsiteSignInGrants
     /** Resolve a website-only verification without accepting it as a commercial session. */
     public function websiteVerification(string $token): ?object
     {
-        $record = DB::table('iq_human_sessions')->where('website_token_digest', hash('sha256', $token))
-            ->whereNull('revoked_at')->where('website_expires_at', '>', now()->timestamp)->first();
-        $user = $record ? User::query()->find($record->user_id) : null;
+        $record = DB::table('iq_human_sessions')->where('website_token_digest', hash('sha256', $token))->first();
+
+        return $this->verifiedIdentity($record) ? $record : null;
+    }
+
+    /** Rotate a remembered identity and issue one browser-bound grant in the same transaction. */
+    public function rotateWebsiteGrant(string $token, string $challenge, string $origin, string $key): array
+    {
+        $old = hash('sha256', $token);
+        $request = hash('sha256', json_encode([$key, $challenge, $origin], JSON_THROW_ON_ERROR));
+        $secret = (string) config('app.key');
+        $next = hash_hmac('sha256', 'iq-website-rotation:' . $token . ':' . $request, $secret);
+        $grant = hash_hmac('sha256', 'iq-website-grant:' . $token . ':' . $request, $secret);
+        $sessions = DB::table('iq_human_sessions');
+        $rotations = DB::table(self::ROTATIONS);
+        $id = (clone $sessions)->where('website_token_digest', $old)->value('challenge_id')
+            ?? (clone $rotations)->where('spent_digest', $old)->value('challenge_id');
+
+        return DB::transaction(function () use ($sessions, $rotations, $id, $old, $request, $next, $grant, $challenge, $origin): array {
+            $family = (clone $sessions)->where('challenge_id', $id);
+            $human = $id ? (clone $family)->lockForUpdate()->first() : null;
+            if (! $this->verifiedIdentity($human)) {
+                return ['status' => 403];
+            }
+            if (! hash_equals($human->website_token_digest, $old)) {
+                $spent = (clone $rotations)->where('spent_digest', $old)->where('challenge_id', $id)->first();
+                if (! $spent) {
+                    return ['status' => 403];
+                }
+                if (! hash_equals($spent->request_digest, $request)) {
+                    $family->update(['website_revoked_at' => now()->timestamp]);
+
+                    return ['status' => 403];
+                }
+
+                return hash_equals($human->website_token_digest, hash('sha256', $next))
+                    ? $this->rotationResponse($next, $grant)
+                    : ['status' => 409];
+            }
+
+            if ($this->issueIq($human, $challenge, $origin, true, $grant) === null) {
+                return ['status' => 409];
+            }
+            $rotations->insert(['spent_digest' => $old, 'challenge_id' => $id, 'request_digest' => $request]);
+            $family->update(['website_token_digest' => hash('sha256', $next), 'website_rotation_required' => true]);
+
+            return $this->rotationResponse($next, $grant);
+        }, 3);
+    }
+
+    private function rotationResponse(string $next, string $grant): array
+    {
+        $expiry = DB::table(self::TABLE)->where('digest', hash('sha256', $grant))->whereNull('used_at')->value('expires_at');
+        $remaining = $expiry ? max(0, strtotime($expiry) - now()->timestamp) : 0;
+
+        return ['status' => 201, 'verification_token' => $next, 'grant' => $remaining > 0 ? $grant : null, 'expires_in' => $remaining];
+    }
+
+    private function verifiedIdentity(?object $record): bool
+    {
+        $user = $record && $record->revoked_at === null && $record->website_revoked_at === null
+            ? User::query()->find($record->user_id) : null;
 
         return $user && $user->hasVerifiedEmail() && (int) $user->tenant_id === (int) $record->tenant_id
-            && hash_equals($record->website_email_digest, hash('sha256', Str::lower($user->email))) ? $record : null;
+            && hash_equals($record->website_email_digest ?? '', hash('sha256', Str::lower($user->email)));
     }
 
     /** Bind a one-minute grant to the live human session and the exact browser challenge. */
-    public function issueIq(object $human, string $challenge, string $origin, bool $websiteOnly = false): ?string
+    public function issueIq(object $human, string $challenge, string $origin, bool $websiteOnly = false, ?string $secret = null): ?string
     {
         $browser = hash('sha256', $challenge);
         if (self::origin($human->site_url) !== $origin || Cache::store('database')->get('iq-sign-in:' . $browser) !== $origin) {
             return null;
         }
 
-        $secret = bin2hex(random_bytes(32));
+        $secret ??= bin2hex(random_bytes(32));
         $user = User::query()->find($human->user_id);
         if (! $user || ! $user->hasVerifiedEmail() || (int) $user->tenant_id !== (int) $human->tenant_id) {
             return null;
@@ -97,8 +158,8 @@ final class WebsiteSignInGrants
                     return null;
                 }
                 $human = DB::table('iq_human_sessions')->where('challenge_id', $grant->human_session_id)->first();
-                $expires = $grant->purpose === 'iq-web' ? ($human->website_expires_at ?? 0) : ($human->expires_at ?? 0);
-                if (! $human || $human->revoked_at !== null || (int) $expires <= now()->timestamp
+                if (! $human || $human->revoked_at !== null || $human->website_revoked_at !== null
+                    || ($grant->purpose === 'iq' && (int) $human->expires_at <= now()->timestamp)
                     || (int) $human->user_id !== $user->id || (int) $human->tenant_id !== (int) $user->tenant_id
                     || ($grant->purpose === 'iq-web' && ! hash_equals($human->website_email_digest ?? '', $grant->email_digest))) {
                     return null;

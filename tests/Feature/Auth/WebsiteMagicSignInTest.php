@@ -122,7 +122,8 @@ it('keeps website verification after the commercial human session expires', func
     $base = '/api/commercial/v1/iq';
     $credential = $this->withToken($bearer)->postJson($base . '/website-verification')
         ->assertCreated()->json('verification_token');
-    $this->travel(16)->minutes();
+    $this->travel(8)->days();
+    $this->artisan('iq:prune-human-authorization')->assertSuccessful();
     $this->getJson($base . '/human-session')->assertForbidden();
     $this->withToken($credential)->getJson($base . '/human-session')->assertForbidden();
     $this->getJson($base . '/website-verification')->assertOk()->assertJsonPath('verified', true);
@@ -138,4 +139,31 @@ it('keeps website verification after the commercial human session expires', func
     $this->deleteJson($base . '/website-verification')->assertOk();
     $this->postJson('/sign-in/iq', ['grant' => $unconsumed])->assertGone();
     $this->getJson($base . '/website-verification')->assertForbidden();
+});
+
+it('rotates a website credential on sign in and revokes its family on a mismatched replay', function (): void {
+    $user = User::factory()->create();
+    $bearer = bin2hex(random_bytes(32));
+    $origin = 'https://rotating.example.test';
+    \Illuminate\Support\Facades\DB::table('iq_human_sessions')->insert([
+        'challenge_id' => (string) \Illuminate\Support\Str::uuid(), 'token_digest' => hash('sha256', $bearer),
+        'user_id' => $user->id, 'tenant_id' => $user->tenant_id, 'site_url' => $origin . '/',
+        'installation_uuid' => (string) \Illuminate\Support\Str::uuid(), 'expires_at' => now()->addMinutes(15)->timestamp,
+    ]);
+    $base = '/api/commercial/v1/iq';
+    $old = $this->withToken($bearer)->postJson($base . '/website-verification')->assertCreated()->json('verification_token');
+    $this->get('/sign-in/iq?origin=' . urlencode($origin))->assertOk();
+    $request = ['challenge' => session('iq_browser_sign_in.value'), 'origin' => $origin, 'rotate' => true];
+    $key = ['Idempotency-Key' => (string) \Illuminate\Support\Str::uuid()];
+    $result = $this->withToken($old)->postJson($base . '/website-sign-in/grants', $request, $key)->assertCreated()->json();
+    expect($result['verification_token'])->not->toBe($old);
+    $this->postJson($base . '/website-sign-in/grants', $request, $key)->assertCreated()
+        ->assertJsonPath('verification_token', $result['verification_token']);
+    $this->withToken($result['verification_token'])->getJson($base . '/website-verification')->assertOk();
+    $this->postJson($base . '/website-sign-in/grants', array_diff_key($request, ['rotate' => true]))->assertForbidden();
+    $this->withToken($old)->postJson($base . '/website-sign-in/grants', $request, [
+        'Idempotency-Key' => (string) \Illuminate\Support\Str::uuid(),
+    ])->assertForbidden();
+    $this->withToken($result['verification_token'])->getJson($base . '/website-verification')->assertForbidden();
+    $this->postJson('/sign-in/iq', ['grant' => $result['grant']])->assertGone();
 });

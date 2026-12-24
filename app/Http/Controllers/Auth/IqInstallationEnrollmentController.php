@@ -266,6 +266,7 @@ final class IqInstallationEnrollmentController extends Controller
                     return hash_equals($row->refresh_digest, hash('sha256', $tokens['refresh_token'])) ? $tokens : null;
                 }
                 DB::table('iq_installations')->where('id', $id)->whereNull('revoked_at')->increment('connection_revision', 1, ['revoked_at' => $now]);
+                $this->revokeInstallationVerification($row, $now);
                 DB::table('iq_spent_installation_credentials')->where('digest', $digest)->update(['replayed_at' => $now]);
                 $this->audit($id, 'refresh_replay');
 
@@ -484,10 +485,12 @@ final class IqInstallationEnrollmentController extends Controller
             return $this->problem('forbidden', 403);
         }
         DB::transaction(function () use ($installation): void {
+            $now = now()->timestamp;
             $changed = DB::table('iq_installations')->where('id', $installation->id)
                 ->where('access_digest', $installation->access_digest)->whereNull('revoked_at')
-                ->increment('connection_revision', 1, ['revoked_at' => now()->timestamp]);
+                ->increment('connection_revision', 1, ['revoked_at' => $now]);
             if ($changed === 1) {
+                $this->revokeInstallationVerification($installation, $now);
                 $this->audit($installation->id, 'disconnected');
             }
         }, 3);
@@ -523,6 +526,7 @@ final class IqInstallationEnrollmentController extends Controller
                 return 409;
             }
             DB::table('iq_installations')->where('id', $id)->increment('connection_revision', 1, ['revoked_at' => $now]);
+            $this->revokeInstallationVerification($target, $now);
             $this->audit($id, 'human_revoked', (int) $session->user_id);
             DB::table('iq_human_sessions')->where('challenge_id', $session->challenge_id)->update([
                 'sensitive_consumed_at' => $now, 'sensitive_idempotency' => $idempotency,
@@ -533,6 +537,14 @@ final class IqInstallationEnrollmentController extends Controller
 
         return $result === 200 ? $this->result(['revoked' => true])
             : $this->problem($result === 403 ? 'forbidden' : 'authorization_conflict', $result);
+    }
+
+    /** Remove remembered identity grants along with a disconnected or compromised installation. */
+    private function revokeInstallationVerification(object $installation, int $now): void
+    {
+        DB::table('iq_human_sessions')->where('tenant_id', $installation->tenant_id)
+            ->where('installation_uuid', $installation->installation_uuid)
+            ->whereNull('website_revoked_at')->update(['website_revoked_at' => $now]);
     }
 
     /** Record installation authority changes without storing any credential material. */

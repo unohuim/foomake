@@ -320,18 +320,24 @@ final class IqHumanAuthorizationController extends Controller
 
         $credential = $this->digest('website-verification', $human->challenge_id . ':' . $token);
         DB::table('iq_human_sessions')->where('challenge_id', $human->challenge_id)
-            ->whereNull('revoked_at')->where('expires_at', '>', now()->timestamp)
+            ->whereNull('revoked_at')->whereNull('website_revoked_at')->where('expires_at', '>', now()->timestamp)
             ->whereNull('website_token_digest')->update([
                 'website_token_digest' => hash('sha256', $credential),
                 'website_email_digest' => hash('sha256', Str::lower($user->email)),
                 'website_expires_at' => (int) $human->expires_at - self::SESSION_LIFETIME + 7 * 86400,
             ]);
         $verification = $grants->websiteVerification($credential);
+        if (! $verification) {
+            return $this->problem('forbidden', 403);
+        }
 
-        return $verification ? $this->result([
-            'verification_token' => $credential,
-            'expires_at' => $this->time((int) $verification->website_expires_at),
-        ], 201) : $this->problem('forbidden', 403);
+        $result = ['verification_token' => $credential, 'persistent' => true];
+        if (! $request->boolean('persistent')) {
+            // IQ 0.2.21 still requires this local cookie hint. The publisher never uses it as a verification deadline.
+            $result['expires_at'] = $this->time((int) $verification->website_expires_at);
+        }
+
+        return $this->result($result, 201);
     }
 
     public function websiteVerificationStatus(Request $request, WebsiteSignInGrants $grants): JsonResponse
@@ -340,7 +346,7 @@ final class IqHumanAuthorizationController extends Controller
         $record = is_string($token) && preg_match('/^[a-f0-9]{64}$/D', $token)
             ? $grants->websiteVerification($token) : null;
 
-        return $record ? $this->result(['verified' => true]) : $this->problem('forbidden', 403);
+        return $record ? $this->result(['verified' => true, 'persistent' => true]) : $this->problem('forbidden', 403);
     }
 
     public function forgetWebsiteVerification(Request $request, WebsiteSignInGrants $grants): JsonResponse
@@ -364,18 +370,32 @@ final class IqHumanAuthorizationController extends Controller
         if (! is_string($token) || ! preg_match('/^[a-f0-9]{64}$/D', $token)) {
             return $this->problem('forbidden', 403);
         }
+        $input = $request->validate([
+            'challenge' => ['required', 'string', 'regex:/^[a-f0-9]{64}$/D'],
+            'origin' => ['required', 'string', 'max:300'],
+            'rotate' => ['sometimes', 'boolean'],
+        ]);
+        if ($input['rotate'] ?? false) {
+            $key = $this->requestKey($request);
+            if ($key === null) {
+                return $this->problem('invalid_request', 422);
+            }
+            $response = $grants->rotateWebsiteGrant($token, $input['challenge'], $input['origin'], $key);
+            $status = $response['status'];
+            unset($response['status']);
+
+            return $status === 201 ? $this->result($response, 201)
+                : $this->problem($status === 403 ? 'forbidden' : 'handoff_unavailable', $status);
+        }
         $human = DB::table('iq_human_sessions')->where('token_digest', hash('sha256', $token))->first();
         $websiteOnly = ! $human;
         if ($websiteOnly) {
             $human = $grants->websiteVerification($token);
         }
-        if (! $human || (! $websiteOnly && ! $this->sessionPayload($human->challenge_id, $token))) {
+        if (! $human || $human->website_revoked_at !== null || ($websiteOnly && $human->website_rotation_required)
+            || (! $websiteOnly && ! $this->sessionPayload($human->challenge_id, $token))) {
             return $this->problem('forbidden', 403);
         }
-        $input = $request->validate([
-            'challenge' => ['required', 'string', 'regex:/^[a-f0-9]{64}$/D'],
-            'origin' => ['required', 'string', 'max:300'],
-        ]);
         $grant = $grants->issueIq($human, $input['challenge'], $input['origin'], $websiteOnly);
 
         return $grant ? $this->result(['grant' => $grant, 'expires_in' => 60], 201)

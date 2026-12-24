@@ -1,7 +1,7 @@
 openapi: "3.1.0"
 info:
   title: "FooMake Commercial Platform"
-  version: "1.0.16"
+  version: "1.0.17"
   description: "Authoritative shared commercial transport specification. Runtime availability depends on implementation and release acceptance. IQ endpoints are first-party interfaces."
 servers:
   -
@@ -2370,19 +2370,28 @@ paths:
   "/iq/website-verification":
     post:
       operationId: "rememberIqWebsiteVerification"
-      summary: "Exchange a live verified IQ human session for a seven-day website-only credential"
+      summary: "Exchange a live verified IQ human session for a persistent website-only credential"
       security:
         - iqHumanBearer: []
+      requestBody:
+        required: false
+        content:
+          "application/json":
+            schema:
+              type: "object"
+              properties:
+                persistent: {type: "boolean", description: "Send true to omit the legacy consumer's expiry hint"}
       responses:
         "201":
-          description: "Website verification credential and absolute expiry"
+          description: "Website verification credential. The optional expires_at is a legacy client cookie hint and is never an authorization deadline."
           content:
             "application/json":
               schema:
                 type: "object"
-                required: ["verification_token", "expires_at"]
+                required: ["verification_token", "persistent"]
                 properties:
                   verification_token: {type: "string", pattern: "^[a-f0-9]{64}$"}
+                  persistent: {type: "boolean", const: true}
                   expires_at: {type: "string", format: "date-time"}
         "403": {"$ref":"#/components/responses/Problem"}
     get:
@@ -2397,9 +2406,10 @@ paths:
             "application/json":
               schema:
                 type: "object"
-                required: ["verified"]
+                required: ["verified", "persistent"]
                 properties:
                   verified: {type: "boolean", const: true}
+                  persistent: {type: "boolean", const: true}
         "403": {"$ref":"#/components/responses/Problem"}
     delete:
       operationId: "forgetIqWebsiteVerification"
@@ -2417,6 +2427,12 @@ paths:
       security:
         - iqHumanBearer: []
         - iqWebsiteVerification: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: "Required with rotate=true. Persist and retry the identical key, challenge and origin for the same operation."
+          schema: {type: "string", minLength: 16, maxLength: 128}
       requestBody:
         required: true
         content:
@@ -2427,17 +2443,19 @@ paths:
               properties:
                 challenge: {type: "string", pattern: "^[a-f0-9]{64}$"}
                 origin: {type: "string", maxLength: 300}
+                rotate: {type: "boolean", description: "Use true with the remembered website verification bearer."}
       responses:
         "201":
-          description: "Grant usable once, by the original publisher browser, within 60 seconds"
+          description: "One-use browser grant for up to 60 seconds. Rotation also returns the next verification token. An identical recovery after grant use or expiry returns null grant and the next token."
           content:
             "application/json":
               schema:
                 type: "object"
                 required: ["grant", "expires_in"]
                 properties:
-                  grant: {type: "string", pattern: "^[a-f0-9]{64}$"}
-                  expires_in: {type: "integer", const: 60}
+                  grant: {type: ["string", "null"], pattern: "^[a-f0-9]{64}$"}
+                  expires_in: {type: "integer", minimum: 0, maximum: 60}
+                  verification_token: {type: "string", pattern: "^[a-f0-9]{64}$"}
         "403": {"$ref":"#/components/responses/Problem"}
         "409": {"$ref":"#/components/responses/Problem"}
         "422": {"$ref":"#/components/responses/Problem"}
