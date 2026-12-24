@@ -62,10 +62,14 @@ final class WebsiteSignInGrants
         if (! $user || ! $user->hasVerifiedEmail() || (int) $user->tenant_id !== (int) $human->tenant_id) {
             return null;
         }
+        $emailDigest = hash('sha256', Str::lower($user->email));
+        if ($websiteOnly && ! hash_equals($human->website_email_digest, $emailDigest)) {
+            return null;
+        }
         $inserted = DB::table(self::TABLE)->insertOrIgnore([
             'digest' => hash('sha256', $secret), 'purpose' => $websiteOnly ? 'iq-web' : 'iq',
             'user_id' => $user->id, 'tenant_id' => $human->tenant_id,
-            'email_digest' => hash('sha256', Str::lower($user->email)),
+            'email_digest' => $emailDigest,
             'human_session_id' => $human->challenge_id, 'browser_digest' => $browser,
             'expires_at' => now()->addSeconds(60),
         ]);
@@ -95,7 +99,8 @@ final class WebsiteSignInGrants
                 $human = DB::table('iq_human_sessions')->where('challenge_id', $grant->human_session_id)->first();
                 $expires = $grant->purpose === 'iq-web' ? ($human->website_expires_at ?? 0) : ($human->expires_at ?? 0);
                 if (! $human || $human->revoked_at !== null || (int) $expires <= now()->timestamp
-                    || (int) $human->user_id !== $user->id || (int) $human->tenant_id !== (int) $user->tenant_id) {
+                    || (int) $human->user_id !== $user->id || (int) $human->tenant_id !== (int) $user->tenant_id
+                    || ($grant->purpose === 'iq-web' && ! hash_equals($human->website_email_digest ?? '', $grant->email_digest))) {
                     return null;
                 }
             }

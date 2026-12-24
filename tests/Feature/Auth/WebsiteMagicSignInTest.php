@@ -132,6 +132,10 @@ it('keeps website verification after the commercial human session expires', func
     $this->postJson('/sign-in/iq', ['grant' => $grant])->assertOk();
     $this->assertAuthenticatedAs($user);
     auth()->logout();
+    $this->get('/sign-in/iq?origin=' . urlencode($origin))->assertOk();
+    $pending = ['challenge' => session('iq_browser_sign_in.value'), 'origin' => $origin];
+    $unconsumed = $this->postJson($base . '/website-sign-in/grants', $pending)->assertCreated()->json('grant');
     $this->deleteJson($base . '/website-verification')->assertOk();
+    $this->postJson('/sign-in/iq', ['grant' => $unconsumed])->assertGone();
     $this->getJson($base . '/website-verification')->assertForbidden();
 });
