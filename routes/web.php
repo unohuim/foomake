@@ -330,6 +330,7 @@ Route::prefix('/api/commercial/v1/installation')->withoutMiddleware([
     ValidateCsrfToken::class, VerifyCsrfToken::class,
 ])->middleware('throttle:30,1,iq-installation')->group(function (): void {
     Route::get('context', [IqInstallationEnrollmentController::class, 'context']);
+    Route::put('product-inventory', [IqInstallationEnrollmentController::class, 'reportProductInventory']);
     Route::post('entitlements', [IqInstallationEnrollmentController::class, 'entitlement']);
     Route::post('update-commands/claim', [IqPublisherCommandController::class, 'claim']);
     Route::get('update-commands/{commandId}/archive', [IqPublisherCommandController::class, 'download'])->whereUuid('commandId');

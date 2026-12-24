@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Models\CommercialCatalogProduct;
+use App\Models\User;
 use App\Support\Billing\CommercialStripeBilling;
+use App\Support\Billing\StripeBillingService;
+use App\Support\Billing\TenantBillingEntitlement;
 use App\Support\Inertia\AuthShellPayloadBuilder;
 use App\Support\Inertia\WordPressDirectoryAnalytics;
 use Illuminate\Http\Request;
@@ -32,24 +35,214 @@ final class IqWorkspaceController extends Controller
         abort_unless($user->tenant_id, 403);
         $authorized = $user->hasVerifiedEmail()
             && ($user->hasRole('admin') || $user->can('billing-subscription-manage'));
-
+        $billingUrl = $user->can('billing-subscription-manage')
+            ? route('admin.index', ['tab' => 'billing'], absolute: false) : null;
+        $catalog = in_array($section, ['products', 'discover', 'subscriptions'], true) ? $this->portalCatalog() : [];
+        $sites = $authorized && in_array($section, ['products', 'discover', 'subscriptions'], true)
+            ? DB::table('iq_installations')->where('tenant_id', $user->tenant_id)->whereNull('revoked_at')
+                ->where('refresh_expires_at', '>', now()->timestamp)->orderBy('site_url')
+                ->get(['id', 'site_url', 'product_inventory', 'product_inventory_observed_at']) : collect();
+        $wpUrl = $sites->first() ? rtrim($sites->first()->site_url, '/') . '/wp-admin/admin.php?page=foomake-iq' : null;
+        $subscriptions = $authorized && in_array($section, ['products', 'subscriptions'], true)
+            ? $this->portalSubscriptions($user, $catalog, $billingUrl, $wpUrl, $section === 'subscriptions') : [];
 
         return Inertia::render('Iq/Index', [
             'shell' => $shell->build($request),
             'section' => $section,
             'accountInventory' => $authorized ? $this->accountInventory((int) $user->tenant_id, $section) : [],
             'accountInventoryAuthorized' => $authorized,
-            'products' => $section === 'discover'
-                ? CommercialCatalogProduct::query()->advertised()->orderBy('name')->limit(30)->get()->map->catalogEntry()
-                : [],
-            'billingUrl' => $request->user()->can('billing-subscription-manage')
-                ? route('admin.index', ['tab' => 'billing'], absolute: false)
-                : null,
+            'portalProducts' => match ($section) {
+                'products' => $authorized ? $this->ownedProducts($catalog, $sites, $subscriptions, $wpUrl) : [],
+                'discover' => $this->discoverProducts($catalog, $user, $billingUrl, $wpUrl),
+                default => [],
+            },
+            'portalSubscriptions' => $section === 'subscriptions' ? $subscriptions : [],
+            'priceCurrency' => strtoupper((string) $user->tenant->currency_code) === 'CAD' ? 'CAD' : 'USD',
+            'priceCatalogUrl' => '/api/commercial/v1/catalog/foomake-referrals',
+            'inventoryNeedsSync' => $section === 'products' && $sites->contains(static fn (object $site): bool => $site->product_inventory === null),
+            'billingUrl' => $billingUrl,
             'agencyUrl' => app()->environment(['local', 'testing']) && $request->user()->hasVerifiedEmail()
                 && $request->user()->hasRole('admin')
                 && DB::table('tenants')->where('id', $request->user()->tenant_id)->where('iq_agency_enabled', true)->exists()
                 ? route('iq.agency.index', absolute: false) : null,
         ]);
+    }
+
+    /** Merge publisher metadata with the built-in services and shared platform vocabulary. */
+    private function portalCatalog(): array
+    {
+        $defaults = config('iq_catalog.products');
+        $records = CommercialCatalogProduct::query()->orderBy('name')->get()->keyBy('slug');
+        $platforms = config('iq_catalog.platforms');
+        $catalog = [];
+
+        foreach (array_unique([...array_keys($defaults), ...$records->keys()->all()]) as $slug) {
+            $record = $records->get($slug);
+            $base = $defaults[$slug] ?? [];
+            $directory = collect($record?->editions ?? [])->firstWhere('slug', $slug)['directory_url'] ?? null;
+            $visibility = $record?->visibility ?? $base['visibility'] ?? 'draft';
+            if ($slug === 'foomake-iq' && $visibility === 'draft') {
+                $visibility = 'coming_soon';
+            }
+            $platformKeys = $record?->platforms ?: ($base['platforms'] ?? []);
+            if ($platformKeys === [] && $record?->editions) {
+                $platformKeys = collect($record->editions)->map(static fn (array $edition): string =>
+                    filled(data_get($edition, 'compatibility.wc')) ? 'woocommerce' : 'wordpress')->unique()->all();
+            }
+            $catalog[$slug] = [
+                'slug' => $slug,
+                'name' => $slug === 'foomake-referrals' ? $base['name'] : ($record?->name ?? $base['name'] ?? $slug),
+                'description' => $record?->description ?? $base['description'] ?? '',
+                'visibility' => $visibility,
+                'platforms' => collect($platformKeys)
+                    ->map(static fn (string $key): ?string => $platforms[$key] ?? null)->filter()->unique()->values()->all(),
+                'directoryUrl' => $visibility === 'published' ? $directory : null,
+            ];
+        }
+
+        return $catalog;
+    }
+
+    /** Select only advertised products and the actions applicable to this customer. */
+    private function discoverProducts(array $catalog, User $user, ?string $billingUrl, ?string $wpUrl): array
+    {
+        $mrp = app(TenantBillingEntitlement::class);
+        $mrpPrice = null;
+        try {
+            $mrpPrice = app(StripeBillingService::class)->publishedSubscriptionPrice();
+        } catch (\RuntimeException) {
+            // Keep the product and trial discovery available during a pricing outage.
+        }
+
+        return collect($catalog)->whereIn('visibility', ['published', 'coming_soon'])
+            ->map(function (array $product) use ($user, $mrp, $mrpPrice, $billingUrl, $wpUrl): array {
+                $action = match ($product['slug']) {
+                    'foomake-iq' => $wpUrl ? ['label' => 'Open IQ', 'url' => $wpUrl . '#home'] : null,
+                    'foomake-mrp' => $mrp->allowsMrpFor($user) ? ['label' => 'Open MRP', 'url' => route('dashboard', absolute: false)]
+                        : ($billingUrl && $user->hasVerifiedEmail()
+                            ? ['label' => $user->tenant->trial_ends_at === null ? 'Start 7-day trial' : 'Manage MRP billing',
+                                'url' => $billingUrl . ($user->tenant->trial_ends_at === null ? '#mrp-trial' : '')] : null),
+                    'foomake-referrals-pro' => $wpUrl ? ['label' => 'Open Referrals Pro in IQ',
+                        'url' => $wpUrl . '#products/foomake-referrals-pro'] : null,
+                    default => $product['directoryUrl'] ? ['label' => 'View on WordPress.org', 'url' => $product['directoryUrl']] : null,
+                };
+
+                return $product + ['action' => $action, 'price' => $product['slug'] === 'foomake-mrp' ? $mrpPrice : null];
+            })->values()->all();
+    }
+
+    /** Group only owned subscriptions and observed installations, without inferring a Free or Pro license. */
+    private function ownedProducts(array $catalog, iterable $sites, array $subscriptions, ?string $wpUrl): array
+    {
+        $observed = [];
+        foreach ($sites as $site) {
+            $inventory = json_decode($site->product_inventory ?? '', true);
+            $matches = ($inventory['site_url'] ?? null) === $site->site_url;
+            $plugins = $matches ? array_column($inventory['products'] ?? [], null, 'slug') : [];
+            $plugins['foomake-iq'] ??= ['version' => null, 'active' => true];
+            foreach ($plugins as $slug => $plugin) {
+                $observed[$slug][] = [
+                    'website' => $site->site_url, 'version' => $plugin['version'], 'active' => $plugin['active'],
+                    'observedAt' => $matches && $plugin['version'] ? $this->portalDate($site->product_inventory_observed_at) : null,
+                ];
+            }
+        }
+        $plans = collect($subscriptions)->filter(static fn (array $row): bool => $row['owned'])->keyBy('slug');
+
+        return collect($catalog)->filter(static fn (array $product): bool => isset($observed[$product['slug']]) || $plans->has($product['slug']))
+            ->map(static function (array $product) use ($observed, $plans, $wpUrl): array {
+                $slug = $product['slug'];
+                $installations = $observed[$slug] ?? [];
+                $plan = $plans->get($slug);
+                $action = $plan['action'] ?? ($wpUrl
+                    ? ['label' => 'Open in IQ', 'url' => $wpUrl . '#products/' . $slug] : null);
+
+                return $product + [
+                    'installations' => $installations,
+                    'subscription' => $plan,
+                    'state' => $plan['state'] ?? ($slug === 'foomake-iq' ? 'Connected'
+                        : (collect($installations)->contains('active', true) ? 'Installed' : 'Installed · inactive')),
+                    'action' => $action,
+                    'upgrade' => $slug === 'foomake-referrals' && ! $plans->has('foomake-referrals-pro')
+                        ? route('iq.index', ['section' => 'discover'], absolute: false) . '#foomake-referrals-pro' : null,
+                ];
+            })->values()->all();
+    }
+
+    /** Project local entitlement and renewal state without retrieving unrelated tenant billing data. */
+    private function portalSubscriptions(User $user, array $catalog, ?string $billingUrl, ?string $wpUrl, bool $withProviderTerms): array
+    {
+        $now = now()->timestamp;
+        $tenant = $user->tenant;
+        $mrp = app(TenantBillingEntitlement::class);
+        $plans = DB::table('commercial_billing_agreements')->where('tenant_id', $tenant->id)
+            ->whereNotNull('stripe_subscription_id')->orderBy('product_id')->get()
+            ->map(function (object $agreement) use ($catalog, $now, $billingUrl, $wpUrl): array {
+                $paid = (int) $agreement->paid_through > $now;
+                $grace = CommercialStripeBilling::graceEndsAt($agreement, $now);
+                $verified = $agreement->last_paid_invoice_id !== null;
+                $state = match (true) {
+                    $agreement->renewal_cutoff_canceled_at !== null => 'Canceled',
+                    $paid && (bool) $agreement->cancel_at_period_end => 'Ends after the paid period',
+                    $paid && $verified => 'Active',
+                    $grace > $now => 'Payment grace period',
+                    ! $verified => 'Payment unconfirmed',
+                    default => 'Access ended',
+                };
+
+                return [
+                    'slug' => $agreement->product_id, 'id' => $agreement->id,
+                    'name' => $catalog[$agreement->product_id]['name'] ?? $agreement->product_id,
+                    'platforms' => $catalog[$agreement->product_id]['platforms'] ?? [],
+                    'kind' => 'plugin', 'state' => $state, 'owned' => $verified,
+                    'interval' => $agreement->interval, 'currency' => strtoupper($agreement->currency), 'seats' => $agreement->quantity,
+                    'periodEnds' => $this->portalDate($agreement->paid_through),
+                    'periodLabel' => $paid && $state === 'Active' ? 'Next renewal' : 'Paid through',
+                    'graceEnds' => $grace > $now ? $this->portalDate($grace) : null,
+                    'action' => $billingUrl && $wpUrl ? ['label' => 'Manage in IQ', 'url' => $wpUrl . '#billing'] : null,
+                ];
+            })->all();
+
+        $trial = $mrp->isTrialActive($tenant);
+        $active = $mrp->hasActiveSubscription($tenant);
+        $exempt = $mrp->isBillingExempt($tenant);
+        if ($trial || $active || $exempt || $tenant->billing_provider_subscription_id !== null) {
+            $terms = null;
+            if ($withProviderTerms && $active) {
+                try {
+                    $terms = app(StripeBillingService::class)->tenantSubscriptionTerms($tenant);
+                } catch (\RuntimeException) {
+                    // The provider's local status and period remain useful if terms cannot be refreshed.
+                }
+            }
+            $plans[] = [
+                'id' => 'mrp', 'slug' => 'foomake-mrp', 'name' => $catalog['foomake-mrp']['name'],
+                'platforms' => $catalog['foomake-mrp']['platforms'], 'kind' => 'web', 'owned' => $trial || $active || $exempt,
+                'state' => match (true) {
+                    $active && ($terms['cancelAtPeriodEnd'] ?? false) => 'Ends after the paid period',
+                    $active && $tenant->billing_subscription_status === 'trialing' => 'Trial active',
+                    $active => 'Active',
+                    $trial => 'Trial active',
+                    $exempt => 'Access granted',
+                    default => $tenant->billing_subscription_status
+                        ? ucfirst(str_replace('_', ' ', $tenant->billing_subscription_status)) : 'Awaiting provider confirmation',
+                },
+                'interval' => $terms['interval'] ?? null,
+                'periodEnds' => $tenant->billing_subscription_ends_at?->utc()->toDateString(),
+                'periodLabel' => $active && $terms && ! $terms['cancelAtPeriodEnd'] ? 'Next renewal' : 'Current period ends',
+                'trialEnds' => $trial ? $tenant->trial_ends_at?->utc()->toDateString() : $this->portalDate($terms['trialEnd'] ?? null),
+                'action' => $billingUrl ? ['label' => 'Manage MRP billing', 'url' => $billingUrl] : null,
+                'open' => $mrp->allowsMrpFor($user) ? ['label' => 'Open MRP', 'url' => route('dashboard', absolute: false)] : null,
+            ];
+        }
+
+        return $plans;
+    }
+
+    /** Format a recorded Unix timestamp for customer-facing UTC date labels. */
+    private function portalDate(mixed $timestamp): ?string
+    {
+        return (int) $timestamp > 0 ? Carbon::createFromTimestampUTC((int) $timestamp)->toDateString() : null;
     }
 
     /**
@@ -62,9 +255,6 @@ final class IqWorkspaceController extends Controller
         $result = match ($section) {
             'websites' => DB::table('iq_installations')->where('tenant_id', $tenant)
                 ->orderBy('site_url')->limit(100)->get(['id', 'site_url', 'environment', 'revoked_at', 'refresh_expires_at']),
-            'subscriptions' => DB::table('commercial_billing_agreements')->where('tenant_id', $tenant)
-                ->whereNotNull('stripe_subscription_id')->orderByDesc('paid_through')->limit(100)
-                ->get(['id', 'product_id', 'currency', 'interval', 'quantity', 'paid_through', 'cancel_at_period_end']),
             'licenses' => DB::table('iq_commercial_allocations as allocation')
                 ->join('iq_installations as site', 'site.id', '=', 'allocation.installation_id')
                 ->join('commercial_billing_agreements as agreement', 'agreement.id', '=', 'allocation.agreement_id')
@@ -91,7 +281,7 @@ final class IqWorkspaceController extends Controller
                     CommercialStripeBilling::graceEndsAt($row, $now) > $now => 'Payment grace period',
                     default => 'Outside paid period',
                 },
-                default => $row->cancel_at_period_end ? 'Ends after the paid period' : null,
+                default => null,
             };
 
             return [

@@ -333,6 +333,39 @@ final class IqInstallationEnrollmentController extends Controller
         return $this->result($data);
     }
 
+    /** Store only the allowlisted plugin observations for the authenticated installation. */
+    public function reportProductInventory(Request $request): JsonResponse
+    {
+        return DB::transaction(function () use ($request): JsonResponse {
+            $installation = $this->installation($request, lock: true);
+            if ($installation === null) {
+                return $this->problem('forbidden', 403);
+            }
+
+            $input = Validator::make($request->all(), [
+                'products' => ['present', 'array', 'list', 'max:10'],
+                'products.*' => ['required', 'array:slug,version,active'],
+                'products.*.slug' => ['required', 'string', 'distinct:strict', Rule::in(config('iq_catalog.reportable_plugins'))],
+                'products.*.version' => ['required', 'string', 'max:32', 'regex:/^[0-9][0-9A-Za-z.+_-]*$/D'],
+                'products.*.active' => ['required', 'boolean'],
+            ]);
+            if (array_diff(array_keys($request->all()), ['products']) !== [] || $input->fails()) {
+                return $this->problem('invalid_request', 422);
+            }
+
+            $now = now()->timestamp;
+            DB::table('iq_installations')->where('id', $installation->id)->update([
+                'product_inventory' => json_encode([
+                    'site_url' => $installation->site_url,
+                    'products' => $input->validated()['products'],
+                ], JSON_THROW_ON_ERROR),
+                'product_inventory_observed_at' => $now,
+            ]);
+
+            return $this->result(['observed_at' => $this->time($now)]);
+        }, 3);
+    }
+
     /** Issue a signed lease for the verified installation and its own paid assignment. */
     public function entitlement(Request $request, IqPublisherTrustController $trust): JsonResponse
     {

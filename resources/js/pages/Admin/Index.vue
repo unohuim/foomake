@@ -226,7 +226,7 @@ async function submitInvite() {
                                 <p class="mt-2 text-xs text-slate-600">
                                     {{ billing.trialActive && !billing.subscriptionActive ? "Add payment details now and keep access uninterrupted after the trial." : "Start or restore subscription access for this tenant." }}
                                 </p>
-                                <form v-if="billing.mrpTrialUrl" class="mt-4 space-y-2" @submit.prevent="startMrpTrial">
+                                <form v-if="billing.mrpTrialUrl" id="mrp-trial" class="mt-4 space-y-2" @submit.prevent="startMrpTrial">
                                     <p class="text-sm text-slate-700">Start a seven-day MRP trial for this workspace.</p>
                                     <label for="mrp-trial-password" class="block text-sm font-semibold">Confirm your password</label>
                                     <input

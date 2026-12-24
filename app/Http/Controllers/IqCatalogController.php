@@ -116,6 +116,7 @@ final class IqCatalogController extends Controller
             'products' => CommercialCatalogProduct::query()->with('latestPriceDraft')->orderBy('name')->get()->map(
                 static fn (CommercialCatalogProduct $product): array => [
                     ...$product->catalogEntry(),
+                    'platforms' => $product->platforms ?? config('iq_catalog.products.' . $product->slug . '.platforms', []),
                     'revision' => $product->revision,
                     'priceDraftUrl' => route('admin.iq-commercial.catalog.price-draft', $product->slug, absolute: false),
                     'priceDraft' => $product->latestPriceDraft?->only(['annual_suggested_discount_bps', 'tiers', 'warnings']),
@@ -123,6 +124,7 @@ final class IqCatalogController extends Controller
                 ]
             ),
             'storeUrl' => route('admin.iq-commercial.catalog.store', absolute: false),
+            'platformChoices' => config('iq_catalog.platforms'),
         ]);
     }
 
@@ -265,6 +267,8 @@ final class IqCatalogController extends Controller
             'images.*' => ['required', 'url:https', 'max:2048'],
             'features' => ['present', 'array', 'list', 'max:30'],
             'features.*' => ['required', 'string', 'max:500'],
+            'platforms' => ['sometimes', 'array', 'list', 'max:10'],
+            'platforms.*' => ['required', 'string', 'distinct:strict', Rule::in(array_keys(config('iq_catalog.platforms')))],
             'editions' => ['required', 'array', 'list', 'max:10'],
             'editions.*' => ['required', 'array:slug,distribution,commercial,dependency_slugs,compatibility,directory_url'],
             'editions.*.slug' => [...$slug, 'distinct:strict'],

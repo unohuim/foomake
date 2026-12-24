@@ -18,12 +18,12 @@ final class CommercialCatalogProduct extends Model
     public const VISIBILITIES = ['draft', 'coming_soon', 'published', 'retired'];
 
     /** @var list<string> */
-    protected $fillable = ['slug', 'name', 'description', 'visibility', 'images', 'features', 'editions'];
+    protected $fillable = ['slug', 'name', 'description', 'visibility', 'images', 'features', 'editions', 'platforms'];
 
     /** @return array<string, string> */
     protected function casts(): array
     {
-        return ['images' => 'array', 'features' => 'array', 'editions' => 'array', 'revision' => 'integer'];
+        return ['images' => 'array', 'features' => 'array', 'editions' => 'array', 'platforms' => 'array', 'revision' => 'integer'];
     }
 
     /** Restrict a query to products authorized for public discovery. */

@@ -222,6 +222,56 @@ class StripeBillingService
     }
 
     /**
+     * Read renewal details only for the Stripe subscription already bound to this tenant.
+     *
+     * @return array{interval: ?string, cancelAtPeriodEnd: bool, trialEnd: ?int}|null
+     */
+    public function tenantSubscriptionTerms(Tenant $tenant): ?array
+    {
+        $id = $tenant->billing_provider_subscription_id;
+        if ($tenant->billing_provider !== 'stripe' || ! is_string($id) || ! str_starts_with($id, 'sub_')) {
+            return null;
+        }
+
+        $subscription = $this->retrieveSubscription($id);
+        if (! $this->matchesSubscription($tenant, $subscription, $id)) {
+            return null;
+        }
+
+        $items = data_get($subscription, 'items.data', []);
+        $price = (string) config('services.stripe.subscription_price_id');
+        $items = collect($items)->filter(static fn (mixed $item): bool => data_get($item, 'price.id') === $price);
+        $interval = $items->count() === 1 && data_get($items->first(), 'price.recurring.interval_count') === 1
+            ? data_get($items->first(), 'price.recurring.interval') : null;
+
+        return [
+            'interval' => in_array($interval, ['day', 'week', 'month', 'year'], true) ? $interval : null,
+            'cancelAtPeriodEnd' => ($subscription['cancel_at_period_end'] ?? false) === true,
+            'trialEnd' => is_int($subscription['trial_end'] ?? null) ? $subscription['trial_end'] : null,
+        ];
+    }
+
+    /** Read the active recurring price used by the existing MRP checkout. */
+    public function publishedSubscriptionPrice(): ?array
+    {
+        $id = (string) config('services.stripe.subscription_price_id');
+        if (! str_starts_with($id, 'price_') || blank(config('services.stripe.secret'))) {
+            return null;
+        }
+        $price = $this->stripeObject('https://api.stripe.com/v1/prices/' . rawurlencode($id));
+        $interval = data_get($price, 'recurring.interval');
+        if (($price['id'] ?? null) !== $id || ($price['active'] ?? null) !== true
+            || ! is_int($price['unit_amount'] ?? null)
+            || ! in_array($price['currency'] ?? null, ['cad', 'usd'], true)
+            || ! in_array($interval, ['day', 'week', 'month', 'year'], true)
+            || data_get($price, 'recurring.interval_count') !== 1) {
+            return null;
+        }
+
+        return ['currency' => strtoupper($price['currency']), 'amount' => $price['unit_amount'], 'interval' => $interval];
+    }
+
+    /**
      * Fetch and decode a Stripe object.
      *
      * @return array<string, mixed>|null

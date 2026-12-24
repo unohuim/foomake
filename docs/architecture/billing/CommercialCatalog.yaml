@@ -15,6 +15,7 @@ when_not_to_use:
 rules:
   - Only authorized publisher users can edit metadata or draft prices.
   - Product slugs remain stable. Draft and retired products are absent from anonymous results.
+  - Customer portal platform badges come from catalog platform keys, the shared platform vocabulary, and launch defaults. Products can target more than one platform.
   - Directory editions are free and link only to their WordPress.org listings.
   - Publisher account discovery can add a directly verified public directory edition. It preserves existing visibility, editorial content, prices and private editions.
   - The deployment snapshot establishes known launch catalog records and dated public evidence. Directory publication does not authorize a premium release or live billing.

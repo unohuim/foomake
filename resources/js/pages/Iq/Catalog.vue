@@ -17,6 +17,7 @@ const props = defineProps({
     referralsProReleases: { type: Array, required: true },
     launchPricing: { type: Object, required: true },
     foundingEnrollmentUrl: { type: String, required: true },
+    platformChoices: { type: Object, required: true },
 });
 
 const directorySync = useForm({});
@@ -58,6 +59,7 @@ const form = useForm({
     name: "",
     description: "",
     visibility: "draft",
+    platforms: [],
     imageLines: "",
     featureLines: "",
     editions: [emptyEdition()],
@@ -117,6 +119,7 @@ function edit(record = null) {
         form.name = record.name;
         form.description = record.description;
         form.visibility = record.visibility;
+        form.platforms = [...record.platforms];
         form.imageLines = record.images.join("\n");
         form.featureLines = record.features.join("\n");
         form.editions = record.editions.map((edition) => ({
@@ -319,6 +322,13 @@ if (initialProduct) edit(initialProduct);
                             <option value="retired">Retired</option>
                         </select>
                     </label>
+                    <fieldset class="space-y-2">
+                        <legend class="text-sm font-semibold">Platforms</legend>
+                        <label v-for="(label, key) in platformChoices" :key="key" class="flex items-center gap-2 text-sm">
+                            <input v-model="form.platforms" type="checkbox" :value="key">
+                            {{ label }}
+                        </label>
+                    </fieldset>
                     <label class="block text-sm font-semibold">Features, one per line
                         <textarea v-model="form.featureLines" class="mt-1 block w-full rounded-lg border-slate-300" />
                     </label>

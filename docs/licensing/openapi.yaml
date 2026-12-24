@@ -1,7 +1,7 @@
 openapi: "3.1.0"
 info:
   title: "FooMake Commercial Platform"
-  version: "1.0.17"
+  version: "1.0.18"
   description: "Authoritative shared commercial transport specification. Runtime availability depends on implementation and release acceptance. IQ endpoints are first-party interfaces."
 servers:
   -
@@ -615,6 +615,58 @@ paths:
         content:
           "application/json":
             schema: {"$ref":"#/components/schemas/ManualActivation"}
+  "/installation/product-inventory":
+    put:
+      operationId: reportInstallationProductInventory
+      summary: Replace the merchant-requested Foomake plugin inventory for this installation
+      description: Uses the current installation credential. This report is for the connected account's product portal and does not enable telemetry or affect licenses.
+      security:
+        - installationBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [products]
+              properties:
+                products:
+                  type: array
+                  maxItems: 10
+                  description: Complete snapshot with each product slug appearing at most once.
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [slug, version, active]
+                    properties:
+                      slug:
+                        type: string
+                        enum: [foomake-iq, foomake-referrals, foomake-referrals-pro]
+                      version:
+                        type: string
+                        maxLength: 32
+                        pattern: '^[0-9][0-9A-Za-z.+_-]*$'
+                      active:
+                        type: boolean
+      responses:
+        '200':
+          description: Inventory recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [observed_at]
+                properties:
+                  observed_at:
+                    type: string
+                    format: date-time
+        '403':
+          description: Installation credentials are missing, revoked, or expired.
+        '422':
+          description: The inventory payload is malformed or contains unapproved information.
+        '429':
+          description: Installation request rate limit exceeded.
   "/installation/context":
     get:
       operationId: "getInstallationContext"
