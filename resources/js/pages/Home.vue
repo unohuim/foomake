@@ -347,14 +347,15 @@ onMounted(() => {
         </main>
 
         <AuthDrawer
-            v-if="!authUser"
+            v-if="!authUser || drawerMode === 'login'"
             :open="drawerOpen"
             :mode="drawerMode"
             :logo="logoPayload"
             :login="loginForm"
             :register="registerForm"
             :password-reset="passwordResetForm"
-            :can-register="authRoutes.canRegister"
+            :can-register="!authUser && authRoutes.canRegister"
+            :can-reset-password="!authUser"
             @close="closeAuth"
             @switch-mode="switchAuthMode"
             @submit-login="submitLogin"

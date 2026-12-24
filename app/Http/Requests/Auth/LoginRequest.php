@@ -3,6 +3,7 @@
 namespace App\Http\Requests\Auth;
 
 use Illuminate\Auth\Events\Lockout;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\RateLimiter;
@@ -41,7 +42,18 @@ class LoginRequest extends FormRequest
     {
         $this->ensureIsNotRateLimited();
 
-        if (! Auth::attempt($this->only('email', 'password'), $this->boolean('remember'))) {
+        $guard = Auth::guard('web');
+        $valid = $guard->attemptWhen($this->only('email', 'password'), function (Authenticatable $incoming) use ($guard): bool {
+            if ($guard->check() && (int) $guard->id() !== (int) $incoming->getAuthIdentifier()) {
+                $guard->logoutCurrentDevice();
+                $this->session()->invalidate();
+                $this->session()->put('auth.account_replaced', true);
+            }
+
+            return true;
+        }, $this->boolean('remember'));
+
+        if (! $valid) {
             RateLimiter::hit($this->throttleKey());
 
             throw ValidationException::withMessages([

@@ -56,10 +56,9 @@ const emit = defineEmits(["open-auth"]);
                         Start beta access
                     </button>
                     <button
-                        v-if="!authUser"
                         type="button"
                         class="cursor-pointer relative inline-flex h-12 w-12 items-center justify-center rounded-full border border-blue-950/25 bg-transparent text-blue-950 hover:border-2 hover:border-blue-300 hover:text-blue-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-950"
-                        aria-label="Open sign in drawer"
+                        :aria-label="authUser ? 'Switch account' : 'Open sign in drawer'"
                         @click="emit('open-auth', 'login')"
                     >
                         <svg

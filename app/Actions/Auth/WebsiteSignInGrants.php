@@ -139,13 +139,13 @@ final class WebsiteSignInGrants
     }
 
     /** Atomically consume a proof after rechecking identity, tenant, session and browser binding. */
-    public function consume(string $secret, string $purpose, ?string $challenge, ?int $signedIn): ?User
+    public function consume(string $secret, string $purpose, ?string $challenge): ?User
     {
-        return DB::transaction(function () use ($secret, $purpose, $challenge, $signedIn): ?User {
+        return DB::transaction(function () use ($secret, $purpose, $challenge): ?User {
             $query = DB::table(self::TABLE)->where('digest', hash('sha256', $secret))
                 ->whereIn('purpose', $purpose === 'iq' ? ['iq', 'iq-web'] : [$purpose])->whereNull('used_at')->where('expires_at', '>', now());
             $grant = $query->lockForUpdate()->first();
-            if (! $grant || ! $grant->user_id || ($signedIn !== null && $signedIn !== (int) $grant->user_id)) {
+            if (! $grant || ! $grant->user_id) {
                 return null;
             }
             $user = User::query()->find($grant->user_id);

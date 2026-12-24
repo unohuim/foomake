@@ -34,6 +34,10 @@ const props = defineProps({
         type: Boolean,
         default: true,
     },
+    canResetPassword: {
+        type: Boolean,
+        default: true,
+    },
 });
 
 const emit = defineEmits([
@@ -376,6 +380,7 @@ watch(
                                 </label>
 
                                 <button
+                                    v-if="canResetPassword"
                                     type="button"
                                     class="cursor-pointer text-sm font-medium text-blue-950 transition hover:text-blue-900"
                                     @click="revealPasswordReset"

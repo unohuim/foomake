@@ -19,21 +19,17 @@ Route::post('sign-in/magic', [WebsiteSignInController::class, 'consumeMagic'])
     ->middleware('throttle:20,1,website-magic-consume');
 Route::get('sign-in/iq', [WebsiteSignInController::class, 'iq'])->middleware('throttle:30,1,website-iq-open');
 Route::post('sign-in/iq', [WebsiteSignInController::class, 'consumeIq'])->middleware('throttle:20,1,website-iq-consume');
+Route::get('login', static fn () => redirect('/?auth=login'));
+Route::post('login', [AuthenticatedSessionController::class, 'store'])->name('login');
+Route::post('sign-in/magic/request', [WebsiteSignInController::class, 'requestMagic'])
+    ->middleware('throttle:10,1,website-magic-request')->name('website.magic.request');
 
 Route::middleware('guest')->group(function () {
     Route::post('register', [RegisteredUserController::class, 'store'])
         ->name('register');
 
-    Route::get('login', static fn () => redirect('/?auth=login'));
-
-    Route::post('login', [AuthenticatedSessionController::class, 'store'])
-        ->name('login');
-
     Route::get('account/activation/{legacy?}', static fn () => redirect('/login'))
         ->where('legacy', '.*');
-
-    Route::post('sign-in/magic/request', [WebsiteSignInController::class, 'requestMagic'])
-        ->middleware('throttle:10,1,website-magic-request')->name('website.magic.request');
 
     Route::post('forgot-password', [PasswordResetLinkController::class, 'store'])
         ->name('password.email');

@@ -66,13 +66,20 @@ final class WebsiteSignInController extends Controller
         $input = $request->validate(['grant' => ['required', 'string', 'regex:/^[a-f0-9]{64}$/D']]);
         $binding = $request->session()->get('iq_browser_sign_in');
         $challenge = ($binding['expires'] ?? 0) > now()->timestamp ? $binding['value'] : null;
-        $user = $grants->consume($input['grant'], $purpose, $challenge, Auth::id());
+        $user = $grants->consume($input['grant'], $purpose, $challenge);
         if (! $user) {
             return response()->json(['code' => 'link_unavailable'], 410)->header('Cache-Control', 'no-store');
         }
 
+        $guard = Auth::guard('web');
+        if ($guard->check() && (int) $guard->id() !== (int) $user->getAuthIdentifier()) {
+            $guard->logoutCurrentDevice();
+            $request->session()->invalidate();
+            $request->session()->put('auth.account_replaced', true);
+        }
+
         $request->session()->forget(['iq_browser_sign_in', 'auth.password_confirmed_at', 'url.intended']);
-        Auth::guard('web')->login($user);
+        $guard->login($user);
         $request->session()->regenerate();
         $route = app(TenantBillingEntitlement::class)->allowsMrpFor($user) ? 'dashboard' : 'iq.index';
 
