@@ -270,6 +270,12 @@ Route::prefix('/api/commercial/v1/iq')->withoutMiddleware([
     Route::post('human-auth/requests/{challengeId}/exchange', [IqHumanAuthorizationController::class, 'exchange'])
         ->whereUuid('challengeId')->middleware('throttle:30,1');
     Route::get('human-session', [IqHumanAuthorizationController::class, 'accountStatus'])->middleware('throttle:30,1');
+    Route::post('website-verification', [IqHumanAuthorizationController::class, 'rememberWebsiteVerification'])
+        ->middleware('throttle:12,1,iq-website-verify');
+    Route::get('website-verification', [IqHumanAuthorizationController::class, 'websiteVerificationStatus'])
+        ->middleware('throttle:30,1,iq-website-verification-status');
+    Route::delete('website-verification', [IqHumanAuthorizationController::class, 'forgetWebsiteVerification'])
+        ->middleware('throttle:12,1,iq-website-verify');
     Route::post('website-sign-in/grants', [IqHumanAuthorizationController::class, 'issueWebsiteSignIn'])
         ->middleware('throttle:12,1,iq-website-sign-in');
     Route::delete('human-session', [IqHumanAuthorizationController::class, 'revoke'])->middleware('throttle:30,1');

@@ -1,7 +1,7 @@
 openapi: "3.1.0"
 info:
   title: "FooMake Commercial Platform"
-  version: "1.0.15"
+  version: "1.0.16"
   description: "Authoritative shared commercial transport specification. Runtime availability depends on implementation and release acceptance. IQ endpoints are first-party interfaces."
 servers:
   -
@@ -2367,12 +2367,56 @@ paths:
             "application/json":
               schema: {"$ref":"#/components/schemas/Handover"}
         default: {"$ref":"#/components/responses/Problem"}
+  "/iq/website-verification":
+    post:
+      operationId: "rememberIqWebsiteVerification"
+      summary: "Exchange a live verified IQ human session for a seven-day website-only credential"
+      security:
+        - iqHumanBearer: []
+      responses:
+        "201":
+          description: "Website verification credential and absolute expiry"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required: ["verification_token", "expires_at"]
+                properties:
+                  verification_token: {type: "string", pattern: "^[a-f0-9]{64}$"}
+                  expires_at: {type: "string", format: "date-time"}
+        "403": {"$ref":"#/components/responses/Problem"}
+    get:
+      operationId: "readIqWebsiteVerification"
+      summary: "Confirm that a website-only verification credential remains valid"
+      security:
+        - iqWebsiteVerification: []
+      responses:
+        "200":
+          description: "Verified"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required: ["verified"]
+                properties:
+                  verified: {type: "boolean", const: true}
+        "403": {"$ref":"#/components/responses/Problem"}
+    delete:
+      operationId: "forgetIqWebsiteVerification"
+      summary: "Revoke the presented website verification credential and its originating human session"
+      security:
+        - iqWebsiteVerification: []
+      responses:
+        "200":
+          description: "Revoked"
+        "403": {"$ref":"#/components/responses/Problem"}
   "/iq/website-sign-in/grants":
     post:
       operationId: "issueIqWebsiteSignInGrant"
       summary: "Authorize the browser handoff for a verified IQ person"
       security:
         - iqHumanBearer: []
+        - iqWebsiteVerification: []
       requestBody:
         required: true
         content:
@@ -2480,6 +2524,10 @@ paths:
         default: {"$ref":"#/components/responses/Problem"}
 components:
   securitySchemes:
+    iqWebsiteVerification:
+      type: http
+      scheme: bearer
+      description: "Website-only verification. Cannot authorize commerce, installation management or general IQ human operations."
     browserSession:
       type: "apiKey"
       in: "cookie"

@@ -38,8 +38,19 @@ final class WebsiteSignInGrants
         return $challenge;
     }
 
+    /** Resolve a website-only verification without accepting it as a commercial session. */
+    public function websiteVerification(string $token): ?object
+    {
+        $record = DB::table('iq_human_sessions')->where('website_token_digest', hash('sha256', $token))
+            ->whereNull('revoked_at')->where('website_expires_at', '>', now()->timestamp)->first();
+        $user = $record ? User::query()->find($record->user_id) : null;
+
+        return $user && $user->hasVerifiedEmail() && (int) $user->tenant_id === (int) $record->tenant_id
+            && hash_equals($record->website_email_digest, hash('sha256', Str::lower($user->email))) ? $record : null;
+    }
+
     /** Bind a one-minute grant to the live human session and the exact browser challenge. */
-    public function issueIq(object $human, string $challenge, string $origin): ?string
+    public function issueIq(object $human, string $challenge, string $origin, bool $websiteOnly = false): ?string
     {
         $browser = hash('sha256', $challenge);
         if (self::origin($human->site_url) !== $origin || Cache::store('database')->get('iq-sign-in:' . $browser) !== $origin) {
@@ -52,7 +63,7 @@ final class WebsiteSignInGrants
             return null;
         }
         $inserted = DB::table(self::TABLE)->insertOrIgnore([
-            'digest' => hash('sha256', $secret), 'purpose' => 'iq',
+            'digest' => hash('sha256', $secret), 'purpose' => $websiteOnly ? 'iq-web' : 'iq',
             'user_id' => $user->id, 'tenant_id' => $human->tenant_id,
             'email_digest' => hash('sha256', Str::lower($user->email)),
             'human_session_id' => $human->challenge_id, 'browser_digest' => $browser,
@@ -67,7 +78,7 @@ final class WebsiteSignInGrants
     {
         return DB::transaction(function () use ($secret, $purpose, $challenge, $signedIn): ?User {
             $query = DB::table(self::TABLE)->where('digest', hash('sha256', $secret))
-                ->where('purpose', $purpose)->whereNull('used_at')->where('expires_at', '>', now());
+                ->whereIn('purpose', $purpose === 'iq' ? ['iq', 'iq-web'] : [$purpose])->whereNull('used_at')->where('expires_at', '>', now());
             $grant = $query->lockForUpdate()->first();
             if (! $grant || ! $grant->user_id || ($signedIn !== null && $signedIn !== (int) $grant->user_id)) {
                 return null;
@@ -82,7 +93,8 @@ final class WebsiteSignInGrants
                     return null;
                 }
                 $human = DB::table('iq_human_sessions')->where('challenge_id', $grant->human_session_id)->first();
-                if (! $human || $human->revoked_at !== null || (int) $human->expires_at <= now()->timestamp
+                $expires = $grant->purpose === 'iq-web' ? ($human->website_expires_at ?? 0) : ($human->expires_at ?? 0);
+                if (! $human || $human->revoked_at !== null || (int) $expires <= now()->timestamp
                     || (int) $human->user_id !== $user->id || (int) $human->tenant_id !== (int) $user->tenant_id) {
                     return null;
                 }

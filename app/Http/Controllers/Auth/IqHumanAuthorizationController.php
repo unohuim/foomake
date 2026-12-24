@@ -302,8 +302,8 @@ final class IqHumanAuthorizationController extends Controller
         return $state ? $this->result(['account' => $state['account']]) : $this->problem('forbidden', 403);
     }
 
-    /** Authorize a browser that initiated IQ sign-in on Foomake. */
-    public function issueWebsiteSignIn(Request $request, WebsiteSignInGrants $grants): JsonResponse
+    /** Issue a bounded website-only credential after an email-verified bootstrap. */
+    public function rememberWebsiteVerification(Request $request, WebsiteSignInGrants $grants): JsonResponse
     {
         $token = $request->bearerToken();
         if (! is_string($token) || ! preg_match('/^[a-f0-9]{64}$/D', $token)) {
@@ -313,11 +313,70 @@ final class IqHumanAuthorizationController extends Controller
         if (! $human || ! $this->sessionPayload($human->challenge_id, $token)) {
             return $this->problem('forbidden', 403);
         }
+        $user = User::query()->find($human->user_id);
+        if (! $user) {
+            return $this->problem('forbidden', 403);
+        }
+
+        $credential = $this->digest('website-verification', $human->challenge_id . ':' . $token);
+        DB::table('iq_human_sessions')->where('challenge_id', $human->challenge_id)
+            ->whereNull('revoked_at')->where('expires_at', '>', now()->timestamp)
+            ->whereNull('website_token_digest')->update([
+                'website_token_digest' => hash('sha256', $credential),
+                'website_email_digest' => hash('sha256', Str::lower($user->email)),
+                'website_expires_at' => (int) $human->expires_at - self::SESSION_LIFETIME + 7 * 86400,
+            ]);
+        $verification = $grants->websiteVerification($credential);
+
+        return $verification ? $this->result([
+            'verification_token' => $credential,
+            'expires_at' => $this->time((int) $verification->website_expires_at),
+        ], 201) : $this->problem('forbidden', 403);
+    }
+
+    public function websiteVerificationStatus(Request $request, WebsiteSignInGrants $grants): JsonResponse
+    {
+        $token = $request->bearerToken();
+        $record = is_string($token) && preg_match('/^[a-f0-9]{64}$/D', $token)
+            ? $grants->websiteVerification($token) : null;
+
+        return $record ? $this->result(['verified' => true]) : $this->problem('forbidden', 403);
+    }
+
+    public function forgetWebsiteVerification(Request $request, WebsiteSignInGrants $grants): JsonResponse
+    {
+        $token = $request->bearerToken();
+        $record = is_string($token) && preg_match('/^[a-f0-9]{64}$/D', $token)
+            ? $grants->websiteVerification($token) : null;
+        if (! $record) {
+            return $this->problem('forbidden', 403);
+        }
+        DB::table('iq_human_sessions')->where('challenge_id', $record->challenge_id)
+            ->whereNull('revoked_at')->update(['revoked_at' => now()->timestamp]);
+
+        return $this->result(['revoked' => true]);
+    }
+
+    /** Authorize a browser that initiated IQ sign-in on Foomake. */
+    public function issueWebsiteSignIn(Request $request, WebsiteSignInGrants $grants): JsonResponse
+    {
+        $token = $request->bearerToken();
+        if (! is_string($token) || ! preg_match('/^[a-f0-9]{64}$/D', $token)) {
+            return $this->problem('forbidden', 403);
+        }
+        $human = DB::table('iq_human_sessions')->where('token_digest', hash('sha256', $token))->first();
+        $websiteOnly = ! $human;
+        if ($websiteOnly) {
+            $human = $grants->websiteVerification($token);
+        }
+        if (! $human || (! $websiteOnly && ! $this->sessionPayload($human->challenge_id, $token))) {
+            return $this->problem('forbidden', 403);
+        }
         $input = $request->validate([
             'challenge' => ['required', 'string', 'regex:/^[a-f0-9]{64}$/D'],
             'origin' => ['required', 'string', 'max:300'],
         ]);
-        $grant = $grants->issueIq($human, $input['challenge'], $input['origin']);
+        $grant = $grants->issueIq($human, $input['challenge'], $input['origin'], $websiteOnly);
 
         return $grant ? $this->result(['grant' => $grant, 'expires_in' => 60], 201)
             : $this->problem('handoff_unavailable', 409);

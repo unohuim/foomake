@@ -107,3 +107,31 @@ it('renders both welcome email formats without retired activation instructions',
         expect($rendered)->toContain('Send magic link')->not->toContain('Activate my Foomake account');
     }
 });
+
+it('keeps website verification after the commercial human session expires', function (): void {
+    $user = User::factory()->create();
+    $bearer = bin2hex(random_bytes(32));
+    $id = (string) \Illuminate\Support\Str::uuid();
+    $origin = 'https://verified.example.test';
+    \Illuminate\Support\Facades\DB::table('iq_human_sessions')->insert([
+        'challenge_id' => $id, 'token_digest' => hash('sha256', $bearer),
+        'user_id' => $user->id, 'tenant_id' => $user->tenant_id, 'site_url' => $origin . '/',
+        'installation_uuid' => (string) \Illuminate\Support\Str::uuid(),
+        'expires_at' => now()->addMinutes(15)->timestamp,
+    ]);
+    $base = '/api/commercial/v1/iq';
+    $credential = $this->withToken($bearer)->postJson($base . '/website-verification')
+        ->assertCreated()->json('verification_token');
+    $this->travel(16)->minutes();
+    $this->getJson($base . '/human-session')->assertForbidden();
+    $this->withToken($credential)->getJson($base . '/human-session')->assertForbidden();
+    $this->getJson($base . '/website-verification')->assertOk()->assertJsonPath('verified', true);
+    $this->get('/sign-in/iq?origin=' . urlencode($origin))->assertOk();
+    $input = ['challenge' => session('iq_browser_sign_in.value'), 'origin' => $origin];
+    $grant = $this->postJson($base . '/website-sign-in/grants', $input)->assertCreated()->json('grant');
+    $this->postJson('/sign-in/iq', ['grant' => $grant])->assertOk();
+    $this->assertAuthenticatedAs($user);
+    auth()->logout();
+    $this->deleteJson($base . '/website-verification')->assertOk();
+    $this->getJson($base . '/website-verification')->assertForbidden();
+});
